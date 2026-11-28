@@ -1,0 +1,159 @@
+x-app-common: &app-common
+  build:
+    context: .
+    dockerfile: Dockerfile
+  restart: unless-stopped
+  environment:
+    NODE_ENV: production
+    PORT: "3000"
+    DB_HOST: postgres
+    DB_PORT: "5432"
+    DB_NAME: ${DB_NAME:-wagering}
+    DB_USER: ${DB_USER:-wagering}
+    DB_PASSWORD: ${DB_PASSWORD:-wagering_secret}
+    DATABASE_URL: postgresql://${DB_USER:-wagering}:${DB_PASSWORD:-wagering_secret}@postgres:5432/${DB_NAME:-wagering}
+    DB_POOL_MIN: "2"
+    DB_POOL_MAX: "20"
+    DB_LOCK_TIMEOUT_MS: "3000"
+    DB_STATEMENT_TIMEOUT_MS: "10000"
+    AWS_REGION: us-east-1
+    AWS_ENDPOINT_URL: http://localstack:4566
+    AWS_ACCESS_KEY_ID: test
+    AWS_SECRET_ACCESS_KEY: test
+    SQS_WAGER_QUEUE_URL: http://localstack:4566/000000000000/wager-transactions.fifo
+    SQS_WAGER_DLQ_URL: http://localstack:4566/000000000000/wager-transactions-dlq.fifo
+    SQS_WAIT_TIME_SECONDS: "20"
+    SQS_VISIBILITY_TIMEOUT_SECONDS: "30"
+    SQS_MAX_MESSAGES: "10"
+    SQS_CONSUMER_NAME: wager-transactions-worker
+    OUTBOX_BATCH_SIZE: "50"
+    OUTBOX_POLL_INTERVAL_MS: "500"
+    OUTBOX_MAX_ATTEMPTS: "10"
+    PENDING_REF_BATCH_SIZE: "50"
+    PENDING_REF_POLL_INTERVAL_MS: "5000"
+    PENDING_REF_MAX_ATTEMPTS: "8"
+    PENDING_REF_TTL_HOURS: "24"
+  depends_on:
+    postgres:
+      condition: service_healthy
+    localstack:
+      condition: service_healthy
+    migrator:
+      condition: service_completed_successfully
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: wagering-postgres
+    environment:
+      POSTGRES_DB: ${DB_NAME:-wagering}
+      POSTGRES_USER: ${DB_USER:-wagering}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-wagering_secret}
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-wagering} -d ${DB_NAME:-wagering}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+
+  localstack:
+    image: localstack/localstack:3.8
+    container_name: wagering-localstack
+    environment:
+      SERVICES: sqs
+      DEFAULT_REGION: us-east-1
+      AWS_DEFAULT_REGION: us-east-1
+    ports:
+      - "4566:4566"
+    volumes:
+      - ./localstack/init-sqs.sh:/etc/localstack/init/ready.d/init-sqs.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "awslocal sqs get-queue-url --queue-name wager-transactions.fifo && awslocal sqs get-queue-url --queue-name wager-transactions-dlq.fifo"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+      start_period: 10s
+
+  migrator:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: wagering-migrator
+    command: ["bun", "run", "migration:up"]
+    environment:
+      NODE_ENV: production
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      DB_NAME: ${DB_NAME:-wagering}
+      DB_USER: ${DB_USER:-wagering}
+      DB_PASSWORD: ${DB_PASSWORD:-wagering_secret}
+      DATABASE_URL: postgresql://${DB_USER:-wagering}:${DB_PASSWORD:-wagering_secret}@postgres:5432/${DB_NAME:-wagering}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  app1:
+    <<: *app-common
+    container_name: wagering-app-1
+    environment:
+      <<: *app-common-env
+      INSTANCE_ID: app1
+    ports:
+      - "3001:3000"
+
+  app2:
+    <<: *app-common
+    container_name: wagering-app-2
+    environment:
+      <<: *app-common-env
+      INSTANCE_ID: app2
+    ports:
+      - "3002:3000"
+
+  app3:
+    <<: *app-common
+    container_name: wagering-app-3
+    environment:
+      <<: *app-common-env
+      INSTANCE_ID: app3
+    ports:
+      - "3003:3000"
+
+x-app-common-env: &app-common-env
+  NODE_ENV: production
+  PORT: "3000"
+  DB_HOST: postgres
+  DB_PORT: "5432"
+  DB_NAME: ${DB_NAME:-wagering}
+  DB_USER: ${DB_USER:-wagering}
+  DB_PASSWORD: ${DB_PASSWORD:-wagering_secret}
+  DATABASE_URL: postgresql://${DB_USER:-wagering}:${DB_PASSWORD:-wagering_secret}@postgres:5432/${DB_NAME:-wagering}
+  DB_POOL_MIN: "2"
+  DB_POOL_MAX: "20"
+  DB_LOCK_TIMEOUT_MS: "3000"
+  DB_STATEMENT_TIMEOUT_MS: "10000"
+  AWS_REGION: us-east-1
+  AWS_ENDPOINT_URL: http://localstack:4566
+  AWS_ACCESS_KEY_ID: test
+  AWS_SECRET_ACCESS_KEY: test
+  SQS_WAGER_QUEUE_URL: http://localstack:4566/000000000000/wager-transactions.fifo
+  SQS_WAGER_DLQ_URL: http://localstack:4566/000000000000/wager-transactions-dlq.fifo
+  SQS_WAIT_TIME_SECONDS: "20"
+  SQS_VISIBILITY_TIMEOUT_SECONDS: "30"
+  SQS_MAX_MESSAGES: "10"
+  SQS_CONSUMER_NAME: wager-transactions-worker
+  OUTBOX_BATCH_SIZE: "50"
+  OUTBOX_POLL_INTERVAL_MS: "500"
+  OUTBOX_MAX_ATTEMPTS: "10"
+  PENDING_REF_BATCH_SIZE: "50"
+  PENDING_REF_POLL_INTERVAL_MS: "5000"
+  PENDING_REF_MAX_ATTEMPTS: "8"
+  PENDING_REF_TTL_HOURS: "24"
+
+volumes:
+  pgdata:

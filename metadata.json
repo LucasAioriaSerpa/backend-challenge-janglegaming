@@ -1,0 +1,5 @@
+{
+  "name": "Distributed Wagering Processor",
+  "description": "Distributed iGaming wagering transaction processor with NestJS, PostgreSQL, MikroORM, and SQS.",
+  "requestFramePermissions": []
+}
