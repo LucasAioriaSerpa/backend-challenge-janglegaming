@@ -1,6 +1,9 @@
 import { LockMode } from '@mikro-orm/core';
 import type { EntityManager } from '@mikro-orm/postgresql';
-import { IdempotencyConflictError } from '../../../../application/errors/application-errors';
+import {
+  IdempotencyConflictError,
+  ResourceNotFoundError,
+} from '../../../../application/errors/application-errors';
 import type {
   InsertWagerTransactionResult,
   WagerTransactionRepository,
@@ -9,6 +12,7 @@ import type { WagerKind } from '../../../../domain/wagering/wager-kind';
 import { WagerStatus } from '../../../../domain/wagering/wager-status';
 import type { WagerTransaction } from '../../../../domain/wagering/wager-transaction';
 import { WagerTransactionMapper } from '../mappers/wager-transaction.mapper';
+import { isForeignKeyViolation } from '../pg-error';
 import {
   WagerTransactionSchema,
   type WagerTransactionOrmRecord,
@@ -22,47 +26,55 @@ export class MikroOrmWagerTransactionRepository implements WagerTransactionRepos
   ): Promise<InsertWagerTransactionResult> {
     const record = WagerTransactionMapper.toOrmRecord(transaction);
 
-    const insertedRows = await this.em.execute<Array<{ id: string }>>(
-      `
-      INSERT INTO wager_transactions (
-        id, provider_id, external_transaction_id, idempotency_key, payload_hash,
-        wallet_id, player_id, round_id, game_id, kind, status, amount, currency,
-        reference_external_transaction_id, reference_transaction_id, failure_code,
-        balance_after_snapshot, attempts, next_attempt_at, expires_at, created_at, processed_at
-      ) VALUES (
-        ?, ?, ?, ?, ?,
-        ?, ?, ?, ?, ?, ?, ?::numeric(19,2), ?,
-        ?, ?, ?,
-        ?::numeric(19,2), ?, ?, ?, ?, ?
-      )
-      ON CONFLICT DO NOTHING
-      RETURNING id
-      `,
-      [
-        record.id,
-        record.provider_id,
-        record.external_transaction_id,
-        record.idempotency_key,
-        record.payload_hash,
-        record.wallet_id,
-        record.player_id,
-        record.round_id,
-        record.game_id,
-        record.kind,
-        record.status,
-        record.amount,
-        record.currency,
-        record.reference_external_transaction_id,
-        record.reference_transaction_id,
-        record.failure_code,
-        record.balance_after_snapshot,
-        record.attempts,
-        record.next_attempt_at,
-        record.expires_at,
-        record.created_at,
-        record.processed_at,
-      ],
-    );
+    let insertedRows: Array<{ id: string }>;
+    try {
+      insertedRows = await this.em.execute<Array<{ id: string }>>(
+        `
+        INSERT INTO wager_transactions (
+          id, provider_id, external_transaction_id, idempotency_key, payload_hash,
+          wallet_id, player_id, round_id, game_id, kind, status, amount, currency,
+          reference_external_transaction_id, reference_transaction_id, failure_code,
+          balance_after_snapshot, attempts, next_attempt_at, expires_at, created_at, processed_at
+        ) VALUES (
+          ?, ?, ?, ?, ?,
+          ?, ?, ?, ?, ?, ?, ?::numeric(19,2), ?,
+          ?, ?, ?,
+          ?::numeric(19,2), ?, ?, ?, ?, ?
+        )
+        ON CONFLICT DO NOTHING
+        RETURNING id
+        `,
+        [
+          record.id,
+          record.provider_id,
+          record.external_transaction_id,
+          record.idempotency_key,
+          record.payload_hash,
+          record.wallet_id,
+          record.player_id,
+          record.round_id,
+          record.game_id,
+          record.kind,
+          record.status,
+          record.amount,
+          record.currency,
+          record.reference_external_transaction_id,
+          record.reference_transaction_id,
+          record.failure_code,
+          record.balance_after_snapshot,
+          record.attempts,
+          record.next_attempt_at,
+          record.expires_at,
+          record.created_at,
+          record.processed_at,
+        ],
+      );
+    } catch (error: unknown) {
+      if (isForeignKeyViolation(error)) {
+        throw new ResourceNotFoundError('Wallet', record.wallet_id);
+      }
+      throw error;
+    }
 
     if (insertedRows.length > 0) {
       return { inserted: true, transaction };

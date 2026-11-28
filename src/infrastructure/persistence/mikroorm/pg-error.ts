@@ -59,6 +59,17 @@ export function isUniqueViolation(error: unknown, constraintName?: string): bool
   return true;
 }
 
+export function isForeignKeyViolation(error: unknown, constraintName?: string): boolean {
+  const { code, constraint } = extractPgErrorCode(error);
+  if (code !== '23503') {
+    return false;
+  }
+  if (constraintName !== undefined) {
+    return constraint === constraintName;
+  }
+  return true;
+}
+
 export function isTransientPgError(error: unknown): boolean {
   const { code } = extractPgErrorCode(error);
   if (code === null) {
