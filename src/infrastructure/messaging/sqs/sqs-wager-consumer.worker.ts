@@ -8,31 +8,37 @@ import {
   type ReceiveMessageCommandOutput,
   SendMessageCommand,
   type SendMessageCommandOutput,
-} from '@aws-sdk/client-sqs';
+} from "@aws-sdk/client-sqs";
 import {
   Inject,
   Injectable,
   Optional,
   type OnApplicationShutdown,
   type OnModuleInit,
-} from '@nestjs/common';
+} from "@nestjs/common";
 import {
   InvalidInputError,
   TransientInfrastructureError,
-} from '../../../application/errors/application-errors';
-import { ProcessWagerTransactionUseCase } from '../../../application/use-cases/process-wager-transaction.use-case';
-import { DomainError } from '../../../domain/shared/domain-error';
-import { DI_TOKENS } from '../../config/di-tokens';
-import type { MessagingConfig } from '../../config/messaging.config';
-import { runWithLogContext, updateLogContext } from '../../observability/log-context';
-import type { MetricsService } from '../../observability/metrics.service';
-import type { StructuredLoggerService } from '../../observability/structured-logger.service';
-import { isTransientPgError } from '../../persistence/mikroorm/pg-error';
+} from "../../../application/errors/application-errors";
+import { ProcessWagerTransactionUseCase } from "../../../application/use-cases/process-wager-transaction.use-case";
+import { DomainError } from "../../../domain/shared/domain-error";
+import { DI_TOKENS } from "../../config/di-tokens";
+import type { MessagingConfig } from "../../config/messaging.config";
+import {
+  runWithLogContext,
+  updateLogContext,
+} from "../../observability/log-context";
+import type { MetricsService } from "../../observability/metrics.service";
+import type { StructuredLoggerService } from "../../observability/structured-logger.service";
+import { isTransientPgError } from "../../persistence/mikroorm/pg-error";
 import {
   computePollErrorBackoffMs,
   interruptibleSleep,
-} from '../shared/interruptible-sleep';
-import { parseSqsWagerMessage, PermanentMessageError } from './sqs-message-parser';
+} from "../shared/interruptible-sleep";
+import {
+  parseSqsWagerMessage,
+  PermanentMessageError,
+} from "./sqs-message-parser";
 
 export interface SqsTransport {
   send(
@@ -70,21 +76,21 @@ export interface SqsWagerConsumerConfig {
 }
 
 const TRANSIENT_SQS_ERROR_NAMES = new Set<string>([
-  'TimeoutError',
-  'RequestTimeout',
-  'ServiceUnavailable',
-  'ThrottlingException',
-  'ProvisionedThroughputExceededException',
-  'InternalError',
+  "TimeoutError",
+  "RequestTimeout",
+  "ServiceUnavailable",
+  "ThrottlingException",
+  "ProvisionedThroughputExceededException",
+  "InternalError",
 ]);
 
 const TRANSIENT_NODE_CODES = new Set<string>([
-  'ECONNREFUSED',
-  'ECONNRESET',
-  'ETIMEDOUT',
-  'EPIPE',
-  'ENOTFOUND',
-  'EAI_AGAIN',
+  "ECONNREFUSED",
+  "ECONNRESET",
+  "ETIMEDOUT",
+  "EPIPE",
+  "ENOTFOUND",
+  "EAI_AGAIN",
 ]);
 
 function isTransientError(error: unknown): boolean {
@@ -94,7 +100,7 @@ function isTransientError(error: unknown): boolean {
   if (isTransientPgError(error)) {
     return true;
   }
-  if (typeof error !== 'object' || error === null) {
+  if (typeof error !== "object" || error === null) {
     return false;
   }
 
@@ -104,14 +110,20 @@ function isTransientError(error: unknown): boolean {
     readonly $metadata?: { readonly httpStatusCode?: unknown };
   };
 
-  if (typeof candidate.name === 'string' && TRANSIENT_SQS_ERROR_NAMES.has(candidate.name)) {
-    return true;
-  }
-  if (typeof candidate.code === 'string' && TRANSIENT_NODE_CODES.has(candidate.code)) {
+  if (
+    typeof candidate.name === "string" &&
+    TRANSIENT_SQS_ERROR_NAMES.has(candidate.name)
+  ) {
     return true;
   }
   if (
-    typeof candidate.$metadata?.httpStatusCode === 'number' &&
+    typeof candidate.code === "string" &&
+    TRANSIENT_NODE_CODES.has(candidate.code)
+  ) {
+    return true;
+  }
+  if (
+    typeof candidate.$metadata?.httpStatusCode === "number" &&
     candidate.$metadata.httpStatusCode >= 500
   ) {
     return true;
@@ -142,7 +154,9 @@ function parseReceiveCount(message: Message): number {
 }
 
 @Injectable()
-export class SqsWagerConsumerWorker implements OnModuleInit, OnApplicationShutdown {
+export class SqsWagerConsumerWorker
+  implements OnModuleInit, OnApplicationShutdown
+{
   private readonly config: SqsWagerConsumerConfig;
   private readonly inFlight = new Map<Promise<void>, Message>();
   private loopAbortController: AbortController | null = null;
@@ -163,7 +177,7 @@ export class SqsWagerConsumerWorker implements OnModuleInit, OnApplicationShutdo
     @Inject(DI_TOKENS.LOGGER)
     private readonly logger?: StructuredLoggerService,
   ) {
-    if ('wagerQueueUrl' in messagingConfig) {
+    if ("wagerQueueUrl" in messagingConfig) {
       this.config = {
         enabled: messagingConfig.sqsConsumerEnabled,
         instanceId: messagingConfig.instanceId,
@@ -200,8 +214,9 @@ export class SqsWagerConsumerWorker implements OnModuleInit, OnApplicationShutdo
     this.stopping = false;
     this.loopAbortController = new AbortController();
 
-    this.emitLog('info', 'sqs.consumer.started', {
+    this.emitLog("info", "sqs.consumer.started", {
       consumerName: this.config.consumerName,
+      queueUrl: this.config.queueUrl,
       concurrency: this.config.concurrency,
       waitTimeSeconds: this.config.waitTimeSeconds,
     });
@@ -233,7 +248,7 @@ export class SqsWagerConsumerWorker implements OnModuleInit, OnApplicationShutdo
             timedOut = true;
             resolve();
           }, this.config.shutdownGracePeriodMs);
-          if (typeof timer === 'object' && 'unref' in timer) {
+          if (typeof timer === "object" && "unref" in timer) {
             timer.unref();
           }
         }),
@@ -248,7 +263,7 @@ export class SqsWagerConsumerWorker implements OnModuleInit, OnApplicationShutdo
     }
 
     this.metrics?.setSqsInFlight(this.inFlight.size);
-    this.emitLog('info', 'sqs.consumer.stopped', {
+    this.emitLog("info", "sqs.consumer.stopped", {
       consumerName: this.config.consumerName,
     });
   }
@@ -276,8 +291,11 @@ export class SqsWagerConsumerWorker implements OnModuleInit, OnApplicationShutdo
       MaxNumberOfMessages: maxNumberOfMessages,
       WaitTimeSeconds: this.config.waitTimeSeconds,
       VisibilityTimeout: this.config.visibilityTimeoutSeconds,
-      MessageSystemAttributeNames: ['ApproximateReceiveCount', 'MessageGroupId'],
-      MessageAttributeNames: ['All'],
+      MessageSystemAttributeNames: [
+        "ApproximateReceiveCount",
+        "MessageGroupId",
+      ],
+      MessageAttributeNames: ["All"],
     });
 
     const response = await this.sqsClient.send(
@@ -286,6 +304,12 @@ export class SqsWagerConsumerWorker implements OnModuleInit, OnApplicationShutdo
     );
 
     const messages = response.Messages ?? [];
+    if (messages.length > 0) {
+      this.emitLog("info", "sqs.messages.received", {
+        count: messages.length,
+        messageIds: messages.map((message) => message.MessageId),
+      });
+    }
     for (const message of messages) {
       const task = this.handleMessage(message).finally(() => {
         this.inFlight.delete(task);
@@ -300,20 +324,23 @@ export class SqsWagerConsumerWorker implements OnModuleInit, OnApplicationShutdo
 
   public async handleMessage(message: Message): Promise<void> {
     const receiveCount = parseReceiveCount(message);
-    const sqsMessageId = message.MessageId ?? 'unknown';
+    const sqsMessageId = message.MessageId ?? "unknown";
 
     let parsed;
     try {
       parsed = parseSqsWagerMessage(message.Body, message.MessageAttributes);
     } catch (error: unknown) {
       const reasonCode =
-        error instanceof PermanentMessageError ? error.reasonCode : 'PERMANENT_PARSE_ERROR';
-      const detail = error instanceof Error ? error.message : 'Invalid SQS message';
+        error instanceof PermanentMessageError
+          ? error.reasonCode
+          : "PERMANENT_PARSE_ERROR";
+      const detail =
+        error instanceof Error ? error.message : "Invalid SQS message";
 
       await runWithLogContext(
         {
           instanceId: this.config.instanceId,
-          component: 'sqs-consumer',
+          component: "sqs-consumer",
           correlationId: sqsMessageId,
           messageId: sqsMessageId,
         },
@@ -332,7 +359,7 @@ export class SqsWagerConsumerWorker implements OnModuleInit, OnApplicationShutdo
     await runWithLogContext(
       {
         instanceId: this.config.instanceId,
-        component: 'sqs-consumer',
+        component: "sqs-consumer",
         correlationId: parsed.correlationId,
         messageId: parsed.messageId,
         walletId: parsed.data.walletId,
@@ -340,6 +367,11 @@ export class SqsWagerConsumerWorker implements OnModuleInit, OnApplicationShutdo
       },
       async () => {
         const startedAtMs = performance.now();
+        this.emitLog("info", "sqs.message.processing", {
+          messageId: parsed.messageId,
+          externalTransactionId: parsed.data.externalTransactionId,
+          kind: parsed.data.kind,
+        });
 
         try {
           const result = await this.processWagerTransaction.execute({
@@ -352,7 +384,8 @@ export class SqsWagerConsumerWorker implements OnModuleInit, OnApplicationShutdo
             gameId: parsed.data.gameId,
             kind: parsed.data.kind,
             money: parsed.data.money,
-            referenceExternalTransactionId: parsed.data.referenceExternalTransactionId,
+            referenceExternalTransactionId:
+              parsed.data.referenceExternalTransactionId,
             correlationId: parsed.correlationId,
             causationId: parsed.causationId,
             inboxContext: {
@@ -363,18 +396,22 @@ export class SqsWagerConsumerWorker implements OnModuleInit, OnApplicationShutdo
           });
 
           const durationMs = performance.now() - startedAtMs;
-          this.metrics?.observeTransactionDuration('sqs', result.outcome, durationMs);
+          this.metrics?.observeTransactionDuration(
+            "sqs",
+            result.outcome,
+            durationMs,
+          );
 
-          if (result.outcome !== 'conflict') {
+          if (result.outcome !== "conflict") {
             updateLogContext({ transactionId: result.transactionId });
           } else if (result.existingTransactionId !== null) {
             updateLogContext({ transactionId: result.existingTransactionId });
           }
 
-          if (result.outcome === 'conflict') {
-            this.metrics?.recordDuplicate('sqs', 'idempotency_conflict');
+          if (result.outcome === "conflict") {
+            this.metrics?.recordDuplicate("sqs", "idempotency_conflict");
             await this.routeToDlqAndAck(message, {
-              reasonCode: 'IDEMPOTENCY_CONFLICT',
+              reasonCode: "IDEMPOTENCY_CONFLICT",
               errorMessage: result.message,
               receiveCount,
               correlationId: parsed.correlationId,
@@ -386,44 +423,52 @@ export class SqsWagerConsumerWorker implements OnModuleInit, OnApplicationShutdo
             return;
           }
 
-          if (result.outcome === 'replay') {
-            this.metrics?.recordDuplicate('sqs', 'inbox');
-            this.emitLog('info', 'sqs.message.idempotent_replay', {
+          if (result.outcome === "replay") {
+            this.metrics?.recordDuplicate("sqs", "inbox");
+            this.emitLog("info", "sqs.message.idempotent_replay", {
               kind: parsed.data.kind,
               status: result.status,
               durationMs: Number(durationMs.toFixed(2)),
             });
-          } else if (result.outcome === 'rejected') {
-            this.metrics?.recordTransaction('sqs', parsed.data.kind, result.status);
-            this.metrics?.recordRejection('sqs', result.failureCode);
-            this.emitLog('warn', 'sqs.message.business_rejected', {
+          } else if (result.outcome === "rejected") {
+            this.metrics?.recordTransaction(
+              "sqs",
+              parsed.data.kind,
+              result.status,
+            );
+            this.metrics?.recordRejection("sqs", result.failureCode);
+            this.emitLog("warn", "sqs.message.business_rejected", {
               kind: parsed.data.kind,
               status: result.status,
               failureCode: result.failureCode,
               durationMs: Number(durationMs.toFixed(2)),
             });
           } else {
-            this.metrics?.recordTransaction('sqs', parsed.data.kind, result.status);
-            this.emitLog('info', 'sqs.message.processed', {
+            this.metrics?.recordTransaction(
+              "sqs",
+              parsed.data.kind,
+              result.status,
+            );
+            this.emitLog("info", "sqs.message.processed", {
               kind: parsed.data.kind,
               status: result.status,
               durationMs: Number(durationMs.toFixed(2)),
             });
           }
 
-          // Outcomes processed, rejected, pendingReference e replay sao decisoes
-          // duraveis ja persistidas no PostgreSQL; o ack ocorre somente apos o commit.
           await this.ackMessage(message);
         } catch (error: unknown) {
           const durationMs = performance.now() - startedAtMs;
-          this.metrics?.observeTransactionDuration('sqs', 'error', durationMs);
+          this.metrics?.observeTransactionDuration("sqs", "error", durationMs);
 
           if (isTransientError(error)) {
             if (receiveCount >= this.config.maxReceiveCount) {
               await this.routeToDlqAndAck(message, {
-                reasonCode: 'MAX_RECEIVE_COUNT_EXCEEDED',
+                reasonCode: "MAX_RECEIVE_COUNT_EXCEEDED",
                 errorMessage:
-                  error instanceof Error ? error.message : 'Transient error limit reached',
+                  error instanceof Error
+                    ? error.message
+                    : "Transient error limit reached",
                 receiveCount,
                 correlationId: parsed.correlationId,
                 messageId: parsed.messageId,
@@ -444,7 +489,8 @@ export class SqsWagerConsumerWorker implements OnModuleInit, OnApplicationShutdo
               walletId: parsed.data.walletId,
               providerId: parsed.data.providerId,
               receiveCount,
-              errorMessage: error instanceof Error ? error.message : 'Transient error',
+              errorMessage:
+                error instanceof Error ? error.message : "Transient error",
             });
             return;
           }
@@ -452,11 +498,14 @@ export class SqsWagerConsumerWorker implements OnModuleInit, OnApplicationShutdo
           const reasonCode =
             error instanceof DomainError || error instanceof InvalidInputError
               ? error.code
-              : 'PERMANENT_PROCESSING_ERROR';
+              : "PERMANENT_PROCESSING_ERROR";
 
           await this.routeToDlqAndAck(message, {
             reasonCode,
-            errorMessage: error instanceof Error ? error.message : 'Permanent processing error',
+            errorMessage:
+              error instanceof Error
+                ? error.message
+                : "Permanent processing error",
             receiveCount,
             correlationId: parsed.correlationId,
             messageId: parsed.messageId,
@@ -484,11 +533,12 @@ export class SqsWagerConsumerWorker implements OnModuleInit, OnApplicationShutdo
         const backoffMs = computePollErrorBackoffMs(consecutiveFailures);
 
         if (consecutiveFailures === 1 || consecutiveFailures % 10 === 0) {
-          this.emitLog('error', 'sqs.consumer.poll_error', {
+          this.emitLog("error", "sqs.consumer.poll_error", {
             consumerName: this.config.consumerName,
             consecutiveFailures,
             backoffMs,
-            errorMessage: error instanceof Error ? error.message : 'SQS poll failed',
+            errorMessage:
+              error instanceof Error ? error.message : "SQS poll failed",
           });
         }
 
@@ -502,12 +552,20 @@ export class SqsWagerConsumerWorker implements OnModuleInit, OnApplicationShutdo
       return;
     }
 
-    await this.sqsClient.send(
-      new DeleteMessageCommand({
-        QueueUrl: this.config.queueUrl,
-        ReceiptHandle: message.ReceiptHandle,
-      }),
-    );
+    try {
+      await this.sqsClient.send(
+        new DeleteMessageCommand({
+          QueueUrl: this.config.queueUrl,
+          ReceiptHandle: message.ReceiptHandle,
+        }),
+      );
+    } catch (error: unknown) {
+      this.emitLog("error", "sqs.message.ack_failed", {
+        messageId: message.MessageId,
+        errorMessage:
+          error instanceof Error ? error.message : "SQS message ack failed",
+      });
+    }
   }
 
   private async scheduleVisibilityRetry(
@@ -522,8 +580,8 @@ export class SqsWagerConsumerWorker implements OnModuleInit, OnApplicationShutdo
       readonly errorMessage: string;
     },
   ): Promise<void> {
-    this.metrics?.recordRetry('sqs_consumer');
-    this.emitLog('warn', 'sqs.message.retry_scheduled', {
+    this.metrics?.recordRetry("sqs_consumer");
+    this.emitLog("warn", "sqs.message.retry_scheduled", {
       correlationId: meta.correlationId,
       messageId: meta.messageId,
       walletId: meta.walletId,
@@ -545,9 +603,7 @@ export class SqsWagerConsumerWorker implements OnModuleInit, OnApplicationShutdo
           VisibilityTimeout: backoffSeconds,
         }),
       );
-    } catch {
-      // Se o ReceiptHandle ja expirou ou o SQS oscilar, o VisibilityTimeout original expirara normalmente.
-    }
+    } catch {}
   }
 
   private async releaseVisibility(message: Message): Promise<void> {
@@ -563,9 +619,7 @@ export class SqsWagerConsumerWorker implements OnModuleInit, OnApplicationShutdo
           VisibilityTimeout: 0,
         }),
       );
-    } catch {
-      // Melhor esforco durante encerramento gracioso.
-    }
+    } catch {}
   }
 
   private async routeToDlqAndAck(
@@ -582,8 +636,11 @@ export class SqsWagerConsumerWorker implements OnModuleInit, OnApplicationShutdo
     },
   ): Promise<void> {
     const groupId =
-      message.Attributes?.MessageGroupId ?? meta.walletId ?? meta.messageId ?? 'dlq-default';
-    const dedupId = `${meta.messageId ?? message.MessageId ?? 'unknown'}:${meta.reasonCode}:${meta.receiveCount}`;
+      message.Attributes?.MessageGroupId ??
+      meta.walletId ??
+      meta.messageId ??
+      "dlq-default";
+    const dedupId = `${meta.messageId ?? message.MessageId ?? "unknown"}:${meta.reasonCode}:${meta.receiveCount}`;
 
     const dlqPayload = {
       reasonCode: meta.reasonCode,
@@ -612,7 +669,7 @@ export class SqsWagerConsumerWorker implements OnModuleInit, OnApplicationShutdo
     await this.ackMessage(message);
 
     this.metrics?.recordDlq(meta.reasonCode);
-    this.emitLog('error', 'sqs.message.dlq', {
+    this.emitLog("error", "sqs.message.dlq", {
       reasonCode: meta.reasonCode,
       correlationId: meta.correlationId,
       messageId: meta.messageId ?? message.MessageId,
@@ -624,7 +681,7 @@ export class SqsWagerConsumerWorker implements OnModuleInit, OnApplicationShutdo
   }
 
   private emitLog(
-    level: 'info' | 'warn' | 'error',
+    level: "info" | "warn" | "error",
     event: string,
     fields: Readonly<Record<string, unknown>>,
   ): void {
@@ -640,9 +697,9 @@ export class SqsWagerConsumerWorker implements OnModuleInit, OnApplicationShutdo
       ...fields,
       timestamp: new Date().toISOString(),
     });
-    if (level === 'error') {
+    if (level === "error") {
       console.error(line);
-    } else if (level === 'warn') {
+    } else if (level === "warn") {
       console.warn(line);
     } else {
       console.log(line);

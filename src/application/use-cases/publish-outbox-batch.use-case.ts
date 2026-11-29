@@ -24,8 +24,6 @@ export class PublishOutboxBatchUseCase {
     const claimNow = this.clock.now();
 
     return this.transactionRunner.runInTransaction<PublishOutboxBatchResult>(async (repos) => {
-      // Mantém os locks FOR UPDATE SKIP LOCKED durante o ciclo de publicação do lote,
-      // impedindo que dois publishers concorrentes enviem o mesmo evento ao mesmo tempo.
       const batch = await repos.outbox.claimPendingBatch(claimNow, batchSize, maxAttempts);
 
       if (batch.length === 0) {
@@ -58,8 +56,6 @@ export class PublishOutboxBatchUseCase {
           if (message.attempts >= maxAttempts) {
             exhausted += 1;
           }
-          // Interrompe o restante do lote na falha do broker para liberar os locks
-          // rapidamente dentro do statement_timeout do PostgreSQL e entrar em backoff.
           abortedEarly = true;
           break;
         }

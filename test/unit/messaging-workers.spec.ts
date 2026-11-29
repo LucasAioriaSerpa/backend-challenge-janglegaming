@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'bun:test';
+import { describe, expect, it } from "bun:test";
 import {
   ChangeMessageVisibilityCommand,
   type ChangeMessageVisibilityCommandOutput,
@@ -8,42 +8,42 @@ import {
   type ReceiveMessageCommandOutput,
   SendMessageCommand,
   type SendMessageCommandOutput,
-} from '@aws-sdk/client-sqs';
-import { TransientInfrastructureError } from '../../src/application/errors/application-errors';
-import type { Clock } from '../../src/application/ports/clock.port';
-import type { IdGenerator } from '../../src/application/ports/id-generator.port';
+} from "@aws-sdk/client-sqs";
+import { TransientInfrastructureError } from "../../src/application/errors/application-errors";
+import type { Clock } from "../../src/application/ports/clock.port";
+import type { IdGenerator } from "../../src/application/ports/id-generator.port";
 import type {
   MessagePublisher,
   PublishMessageReceipt,
-} from '../../src/application/ports/message-publisher.port';
-import type { OutboxRepository } from '../../src/application/ports/outbox.repository';
+} from "../../src/application/ports/message-publisher.port";
+import type { OutboxRepository } from "../../src/application/ports/outbox.repository";
 import type {
   TransactionalRepositories,
   TransactionRunner,
-} from '../../src/application/ports/transaction-runner.port';
-import type { ProcessWagerTransactionResult } from '../../src/application/dtos/wager-transaction.dto';
-import { ProcessWagerTransactionUseCase } from '../../src/application/use-cases/process-wager-transaction.use-case';
-import { PublishOutboxBatchUseCase } from '../../src/application/use-cases/publish-outbox-batch.use-case';
-import { ReprocessPendingReferenceUseCase } from '../../src/application/use-cases/reprocess-pending-reference.use-case';
-import { WalletBalanceChanged } from '../../src/domain/events/wallet-balance-changed.event';
-import { OutboxMessage } from '../../src/domain/messaging/outbox-message';
-import { Money } from '../../src/domain/shared/money';
-import { FailureCode } from '../../src/domain/shared/failure-code';
-import { WagerKind } from '../../src/domain/wagering/wager-kind';
-import { WagerStatus } from '../../src/domain/wagering/wager-status';
-import { Wallet } from '../../src/domain/wallet/wallet';
-import { loadMessagingConfig } from '../../src/infrastructure/config/messaging.config';
-import { OutboxPublisherWorker } from '../../src/infrastructure/messaging/outbox/outbox-publisher.worker';
+} from "../../src/application/ports/transaction-runner.port";
+import type { ProcessWagerTransactionResult } from "../../src/application/dtos/wager-transaction.dto";
+import { ProcessWagerTransactionUseCase } from "../../src/application/use-cases/process-wager-transaction.use-case";
+import { PublishOutboxBatchUseCase } from "../../src/application/use-cases/publish-outbox-batch.use-case";
+import { ReprocessPendingReferenceUseCase } from "../../src/application/use-cases/reprocess-pending-reference.use-case";
+import { WalletBalanceChanged } from "../../src/domain/events/wallet-balance-changed.event";
+import { OutboxMessage } from "../../src/domain/messaging/outbox-message";
+import { Money } from "../../src/domain/shared/money";
+import { FailureCode } from "../../src/domain/shared/failure-code";
+import { WagerKind } from "../../src/domain/wagering/wager-kind";
+import { WagerStatus } from "../../src/domain/wagering/wager-status";
+import { Wallet } from "../../src/domain/wallet/wallet";
+import { loadMessagingConfig } from "../../src/infrastructure/config/messaging.config";
+import { OutboxPublisherWorker } from "../../src/infrastructure/messaging/outbox/outbox-publisher.worker";
 import {
   parseSqsWagerMessage,
   PermanentMessageError,
-} from '../../src/infrastructure/messaging/sqs/sqs-message-parser';
+} from "../../src/infrastructure/messaging/sqs/sqs-message-parser";
 import {
   computeVisibilityBackoffSeconds,
   type SqsTransport,
   SqsWagerConsumerWorker,
-} from '../../src/infrastructure/messaging/sqs/sqs-wager-consumer.worker';
-import { PendingReferenceWorker } from '../../src/infrastructure/messaging/workers/pending-reference.worker';
+} from "../../src/infrastructure/messaging/sqs/sqs-wager-consumer.worker";
+import { PendingReferenceWorker } from "../../src/infrastructure/messaging/workers/pending-reference.worker";
 
 class FixedClock implements Clock {
   public constructor(private current: Date) {}
@@ -57,21 +57,24 @@ class FixedClock implements Clock {
   }
 }
 
-function makeWalletChangedOutboxMessage(id: string, occurredAt: Date): OutboxMessage {
-  const walletId = '0192f291-27dd-7d3f-8071-5f8685deef37';
+function makeWalletChangedOutboxMessage(
+  id: string,
+  occurredAt: Date,
+): OutboxMessage {
+  const walletId = "0192f291-27dd-7d3f-8071-5f8685deef37";
   const txId = `tx-${id}`;
   const { wallet } = Wallet.open({
     id: walletId,
-    playerId: 'player-1',
-    currency: 'BRL',
-    initialBalance: Money.from('100.00', 'BRL'),
-    openingTransactionId: 'open-1',
-    openingLedgerEntryId: 'entry-0',
+    playerId: "player-1",
+    currency: "BRL",
+    initialBalance: Money.from("100.00", "BRL"),
+    openingTransactionId: "open-1",
+    openingLedgerEntryId: "entry-0",
     now: occurredAt,
   });
 
   const entry = wallet.debit({
-    amount: Money.from('10.00', 'BRL'),
+    amount: Money.from("10.00", "BRL"),
     transactionId: txId,
     ledgerEntryId: `entry-${id}`,
     now: occurredAt,
@@ -173,8 +176,8 @@ class FakeSqsTransport implements SqsTransport {
     | SendMessageCommandOutput
   > {
     if (options?.abortSignal?.aborted) {
-      const abortErr = new Error('Aborted');
-      abortErr.name = 'AbortError';
+      const abortErr = new Error("Aborted");
+      abortErr.name = "AbortError";
       throw abortErr;
     }
 
@@ -194,14 +197,17 @@ class FakeSqsTransport implements SqsTransport {
     }
     if (command instanceof SendMessageCommand) {
       this.sentCommands.push(command);
-      return { $metadata: {}, MessageId: `dlq-msg-${this.sentCommands.length}` };
+      return {
+        $metadata: {},
+        MessageId: `dlq-msg-${this.sentCommands.length}`,
+      };
     }
-    throw new Error('Unsupported SQS command in fake transport');
+    throw new Error("Unsupported SQS command in fake transport");
   }
 }
 
-describe('Messaging Config & Worker Bootstrap Flags', () => {
-  it('loads defaults and honors per-worker enable/disable environment variables', () => {
+describe("Messaging Config & Worker Bootstrap Flags", () => {
+  it("loads defaults and honors per-worker enable/disable environment variables", () => {
     const defaults = loadMessagingConfig({});
     expect(defaults.httpServerEnabled).toBe(true);
     expect(defaults.sqsConsumerEnabled).toBe(true);
@@ -210,13 +216,13 @@ describe('Messaging Config & Worker Bootstrap Flags', () => {
     expect(defaults.sqsConsumerConcurrency).toBe(10);
 
     const workerOnly = loadMessagingConfig({
-      HTTP_SERVER_ENABLED: 'false',
-      SQS_CONSUMER_ENABLED: '1',
-      OUTBOX_PUBLISHER_ENABLED: '0',
-      PENDING_REF_WORKER_ENABLED: 'no',
-      SQS_CONSUMER_CONCURRENCY: '4',
-      SQS_MAX_RECEIVE_COUNT: '7',
-      INSTANCE_ID: 'worker-pod-2',
+      HTTP_SERVER_ENABLED: "false",
+      SQS_CONSUMER_ENABLED: "1",
+      OUTBOX_PUBLISHER_ENABLED: "0",
+      PENDING_REF_WORKER_ENABLED: "no",
+      SQS_CONSUMER_CONCURRENCY: "4",
+      SQS_MAX_RECEIVE_COUNT: "7",
+      INSTANCE_ID: "worker-pod-2",
     });
 
     expect(workerOnly.httpServerEnabled).toBe(false);
@@ -225,75 +231,81 @@ describe('Messaging Config & Worker Bootstrap Flags', () => {
     expect(workerOnly.pendingRefWorkerEnabled).toBe(false);
     expect(workerOnly.sqsConsumerConcurrency).toBe(4);
     expect(workerOnly.sqsMaxReceiveCount).toBe(7);
-    expect(workerOnly.instanceId).toBe('worker-pod-2');
+    expect(workerOnly.instanceId).toBe("worker-pod-2");
 
-    expect(() => loadMessagingConfig({ SQS_CONSUMER_ENABLED: 'maybe' })).toThrow();
-    expect(() => loadMessagingConfig({ SQS_CONSUMER_CONCURRENCY: '0' })).toThrow();
+    expect(() =>
+      loadMessagingConfig({ SQS_CONSUMER_ENABLED: "maybe" }),
+    ).toThrow();
+    expect(() =>
+      loadMessagingConfig({ SQS_CONSUMER_CONCURRENCY: "0" }),
+    ).toThrow();
   });
 });
 
-describe('SQS Message Parser', () => {
-  const walletId = '0192f291-27dd-7d3f-8071-5f8685deef37';
+describe("SQS Message Parser", () => {
+  const walletId = "0192f291-27dd-7d3f-8071-5f8685deef37";
 
-  it('parses valid WagerTransactionRequested payload and computes deterministic canonical hash', () => {
+  it("parses valid WagerTransactionRequested payload and computes deterministic canonical hash", () => {
     const bodyA = JSON.stringify({
-      messageId: 'msg-123',
-      type: 'WagerTransactionRequested',
-      occurredAt: '2026-07-29T15:00:00.000Z',
+      messageId: "msg-123",
+      type: "WagerTransactionRequested",
+      occurredAt: "2026-07-29T15:00:00.000Z",
       data: {
-        providerId: 'provider-a',
-        externalTransactionId: 'tx-123',
-        idempotencyKey: 'provider-a:tx-123',
-        playerId: 'player-1',
+        providerId: "provider-a",
+        externalTransactionId: "tx-123",
+        idempotencyKey: "provider-a:tx-123",
+        playerId: "player-1",
         walletId,
-        roundId: 'round-1',
-        gameId: 'fortune-chimp',
-        kind: 'BET',
-        money: { amount: '25.00', currency: 'BRL' },
+        roundId: "round-1",
+        gameId: "fortune-chimp",
+        kind: "BET",
+        money: { amount: "25.00", currency: "BRL" },
       },
     });
 
     const bodyB = JSON.stringify({
-      type: 'WagerTransactionRequested',
-      messageId: 'msg-123',
+      type: "WagerTransactionRequested",
+      messageId: "msg-123",
       data: {
-        money: { currency: 'BRL', amount: '25.00' },
-        kind: 'BET',
-        gameId: 'fortune-chimp',
-        roundId: 'round-1',
+        money: { currency: "BRL", amount: "25.00" },
+        kind: "BET",
+        gameId: "fortune-chimp",
+        roundId: "round-1",
         walletId,
-        playerId: 'player-1',
-        externalTransactionId: 'tx-123',
-        providerId: 'provider-a',
+        playerId: "player-1",
+        externalTransactionId: "tx-123",
+        providerId: "provider-a",
       },
     });
 
     const parsedA = parseSqsWagerMessage(bodyA);
     const parsedB = parseSqsWagerMessage(bodyB);
 
-    expect(parsedA.messageId).toBe('msg-123');
+    expect(parsedA.messageId).toBe("msg-123");
     expect(parsedA.data.kind).toBe(WagerKind.BET);
-    expect(parsedA.data.idempotencyKey).toBe('provider-a:tx-123');
+    expect(parsedA.data.idempotencyKey).toBe("provider-a:tx-123");
     expect(parsedA.inboxPayloadHash).toBe(parsedB.inboxPayloadHash);
   });
 
-  it('throws PermanentMessageError on malformed JSON, OPENING kind, numeric amount, and missing reference', () => {
-    expect(() => parseSqsWagerMessage('{not-json')).toThrow(PermanentMessageError);
+  it("throws PermanentMessageError on malformed JSON, OPENING kind, numeric amount, and missing reference", () => {
+    expect(() => parseSqsWagerMessage("{not-json")).toThrow(
+      PermanentMessageError,
+    );
 
     expect(() =>
       parseSqsWagerMessage(
         JSON.stringify({
-          messageId: 'msg-open',
-          type: 'WagerTransactionRequested',
+          messageId: "msg-open",
+          type: "WagerTransactionRequested",
           data: {
-            providerId: 'provider-a',
-            externalTransactionId: 'tx-open',
-            playerId: 'player-1',
+            providerId: "provider-a",
+            externalTransactionId: "tx-open",
+            playerId: "player-1",
             walletId,
-            roundId: 'round-1',
-            gameId: 'game-1',
-            kind: 'OPENING',
-            money: { amount: '10.00', currency: 'BRL' },
+            roundId: "round-1",
+            gameId: "game-1",
+            kind: "OPENING",
+            money: { amount: "10.00", currency: "BRL" },
           },
         }),
       ),
@@ -302,17 +314,17 @@ describe('SQS Message Parser', () => {
     expect(() =>
       parseSqsWagerMessage(
         JSON.stringify({
-          messageId: 'msg-num',
-          type: 'WagerTransactionRequested',
+          messageId: "msg-num",
+          type: "WagerTransactionRequested",
           data: {
-            providerId: 'provider-a',
-            externalTransactionId: 'tx-num',
-            playerId: 'player-1',
+            providerId: "provider-a",
+            externalTransactionId: "tx-num",
+            playerId: "player-1",
             walletId,
-            roundId: 'round-1',
-            gameId: 'game-1',
-            kind: 'BET',
-            money: { amount: 25, currency: 'BRL' },
+            roundId: "round-1",
+            gameId: "game-1",
+            kind: "BET",
+            money: { amount: 25, currency: "BRL" },
           },
         }),
       ),
@@ -321,17 +333,17 @@ describe('SQS Message Parser', () => {
     expect(() =>
       parseSqsWagerMessage(
         JSON.stringify({
-          messageId: 'msg-ref',
-          type: 'WagerTransactionRequested',
+          messageId: "msg-ref",
+          type: "WagerTransactionRequested",
           data: {
-            providerId: 'provider-a',
-            externalTransactionId: 'tx-ref',
-            playerId: 'player-1',
+            providerId: "provider-a",
+            externalTransactionId: "tx-ref",
+            playerId: "player-1",
             walletId,
-            roundId: 'round-1',
-            gameId: 'game-1',
-            kind: 'REFUND',
-            money: { amount: '25.00', currency: 'BRL' },
+            roundId: "round-1",
+            gameId: "game-1",
+            kind: "REFUND",
+            money: { amount: "25.00", currency: "BRL" },
           },
         }),
       ),
@@ -339,13 +351,22 @@ describe('SQS Message Parser', () => {
   });
 });
 
-describe('PublishOutboxBatchUseCase & OutboxPublisherWorker', () => {
-  it('claims due messages, publishes them, marks published, and schedules exponential backoff retry on failure', async () => {
-    const t0 = new Date('2026-11-28T16:00:00.000Z');
+describe("PublishOutboxBatchUseCase & OutboxPublisherWorker", () => {
+  it("claims due messages, publishes them, marks published, and schedules exponential backoff retry on failure", async () => {
+    const t0 = new Date("2026-11-28T16:00:00.000Z");
     const clock = new FixedClock(t0);
-    const msg1 = makeWalletChangedOutboxMessage('00000000-0000-4000-8000-000000000001', t0);
-    const msg2 = makeWalletChangedOutboxMessage('00000000-0000-4000-8000-000000000002', t0);
-    const msg3 = makeWalletChangedOutboxMessage('00000000-0000-4000-8000-000000000003', t0);
+    const msg1 = makeWalletChangedOutboxMessage(
+      "00000000-0000-4000-8000-000000000001",
+      t0,
+    );
+    const msg2 = makeWalletChangedOutboxMessage(
+      "00000000-0000-4000-8000-000000000002",
+      t0,
+    );
+    const msg3 = makeWalletChangedOutboxMessage(
+      "00000000-0000-4000-8000-000000000003",
+      t0,
+    );
 
     const txRunner = new InMemoryOutboxOnlyTxRunner([msg1, msg2, msg3]);
 
@@ -355,7 +376,7 @@ describe('PublishOutboxBatchUseCase & OutboxPublisherWorker', () => {
       publish: async (message): Promise<PublishMessageReceipt> => {
         callIndex += 1;
         if (callIndex === 2) {
-          throw new Error('SQS temporarily unavailable');
+          throw new Error("SQS temporarily unavailable");
         }
         publishedIds.push(message.id);
         return { externalMessageId: `sqs-${message.id}` };
@@ -379,7 +400,6 @@ describe('PublishOutboxBatchUseCase & OutboxPublisherWorker', () => {
     expect(msg3.isPending()).toBe(true);
     expect(msg3.attempts).toBe(0);
 
-    // Antes do nextAttemptAt do msg2, apenas msg3 está elegível (due)
     const second = await useCase.execute({ batchSize: 10, maxAttempts: 5 });
     expect(second).toEqual({
       claimed: 1,
@@ -390,26 +410,25 @@ describe('PublishOutboxBatchUseCase & OutboxPublisherWorker', () => {
     });
     expect(publishedIds).toEqual([msg1.id, msg3.id]);
 
-    // Após avançar o relógio para além do backoff de msg2, msg2 é publicado
     clock.advanceMs(5_000);
     const third = await useCase.execute({ batchSize: 10, maxAttempts: 5 });
     expect(third.published).toBe(1);
     expect(msg2.isPending()).toBe(false);
   });
 
-  it('respects worker enable toggle and stops cleanly after transient errors', async () => {
-    const t0 = new Date('2026-11-28T16:00:00.000Z');
+  it("respects worker enable toggle and stops cleanly after transient errors", async () => {
+    const t0 = new Date("2026-11-28T16:00:00.000Z");
     const clock = new FixedClock(t0);
     const txRunner = new InMemoryOutboxOnlyTxRunner([]);
     const useCase = new PublishOutboxBatchUseCase(
       txRunner,
-      { publish: async () => ({ externalMessageId: '1' }) },
+      { publish: async () => ({ externalMessageId: "1" }) },
       clock,
     );
 
     const disabledWorker = new OutboxPublisherWorker(useCase, {
       enabled: false,
-      instanceId: 'test-1',
+      instanceId: "test-1",
       batchSize: 10,
       pollIntervalMs: 50,
       maxAttempts: 5,
@@ -421,12 +440,12 @@ describe('PublishOutboxBatchUseCase & OutboxPublisherWorker', () => {
     const failingWorker = new OutboxPublisherWorker(
       {
         execute: async () => {
-          throw new Error('DB offline');
+          throw new Error("DB offline");
         },
       } as unknown as PublishOutboxBatchUseCase,
       {
         enabled: true,
-        instanceId: 'test-2',
+        instanceId: "test-2",
         batchSize: 10,
         pollIntervalMs: 30,
         maxAttempts: 5,
@@ -439,24 +458,24 @@ describe('PublishOutboxBatchUseCase & OutboxPublisherWorker', () => {
   });
 });
 
-describe('SqsWagerConsumerWorker', () => {
-  const walletId = '0192f291-27dd-7d3f-8071-5f8685deef37';
+describe("SqsWagerConsumerWorker", () => {
+  const walletId = "0192f291-27dd-7d3f-8071-5f8685deef37";
 
   function validMessageBody(messageId: string, extId: string): string {
     return JSON.stringify({
       messageId,
-      type: 'WagerTransactionRequested',
-      occurredAt: '2026-07-29T15:00:00.000Z',
+      type: "WagerTransactionRequested",
+      occurredAt: "2026-07-29T15:00:00.000Z",
       data: {
-        providerId: 'provider-a',
+        providerId: "provider-a",
         externalTransactionId: extId,
         idempotencyKey: `provider-a:${extId}`,
-        playerId: 'player-1',
+        playerId: "player-1",
         walletId,
-        roundId: 'round-1',
-        gameId: 'slot-1',
-        kind: 'BET',
-        money: { amount: '25.00', currency: 'BRL' },
+        roundId: "round-1",
+        gameId: "slot-1",
+        kind: "BET",
+        money: { amount: "25.00", currency: "BRL" },
       },
     });
   }
@@ -472,10 +491,10 @@ describe('SqsWagerConsumerWorker', () => {
 
     return new SqsWagerConsumerWorker(sqs, fakeUseCase, {
       enabled: false,
-      instanceId: 'test-instance',
-      queueUrl: 'http://localhost:4566/000000000000/wager-transactions.fifo',
-      dlqUrl: 'http://localhost:4566/000000000000/wager-transactions-dlq.fifo',
-      consumerName: 'wager-transactions-worker',
+      instanceId: "test-instance",
+      queueUrl: "http://localhost:4566/000000000000/wager-transactions.fifo",
+      dlqUrl: "http://localhost:4566/000000000000/wager-transactions-dlq.fifo",
+      consumerName: "wager-transactions-worker",
       waitTimeSeconds: 0,
       visibilityTimeoutSeconds: 30,
       maxMessages: 10,
@@ -487,31 +506,31 @@ describe('SqsWagerConsumerWorker', () => {
     });
   }
 
-  it('acks message after commit on processed, rejected, and replay outcomes without DLQ', async () => {
+  it("acks message after commit on processed, rejected, and replay outcomes without DLQ", async () => {
     const sqs = new FakeSqsTransport();
     const outcomes: ProcessWagerTransactionResult[] = [
       {
-        outcome: 'processed',
-        transactionId: 'tx-1',
+        outcome: "processed",
+        transactionId: "tx-1",
         status: WagerStatus.PROCESSED,
-        balance: { amount: '75.00', currency: 'BRL' },
+        balance: { amount: "75.00", currency: "BRL" },
         referenceTransactionId: null,
         idempotentReplay: false,
       },
       {
-        outcome: 'rejected',
-        transactionId: 'tx-2',
+        outcome: "rejected",
+        transactionId: "tx-2",
         status: WagerStatus.REJECTED,
         failureCode: FailureCode.INSUFFICIENT_FUNDS,
-        balance: { amount: '75.00', currency: 'BRL' },
+        balance: { amount: "75.00", currency: "BRL" },
         referenceTransactionId: null,
         idempotentReplay: false,
       },
       {
-        outcome: 'replay',
-        transactionId: 'tx-1',
+        outcome: "replay",
+        transactionId: "tx-1",
         status: WagerStatus.PROCESSED,
-        balance: { amount: '75.00', currency: 'BRL' },
+        balance: { amount: "75.00", currency: "BRL" },
         referenceTransactionId: null,
         failureCode: null,
         idempotentReplay: true,
@@ -522,109 +541,132 @@ describe('SqsWagerConsumerWorker', () => {
     const worker = makeConsumer(sqs, async () => outcomes[idx++]!);
 
     await worker.handleMessage({
-      MessageId: 'sqs-1',
-      ReceiptHandle: 'rh-1',
-      Body: validMessageBody('msg-1', 'ext-1'),
+      MessageId: "sqs-1",
+      ReceiptHandle: "rh-1",
+      Body: validMessageBody("msg-1", "ext-1"),
     });
     await worker.handleMessage({
-      MessageId: 'sqs-2',
-      ReceiptHandle: 'rh-2',
-      Body: validMessageBody('msg-2', 'ext-2'),
+      MessageId: "sqs-2",
+      ReceiptHandle: "rh-2",
+      Body: validMessageBody("msg-2", "ext-2"),
     });
     await worker.handleMessage({
-      MessageId: 'sqs-3',
-      ReceiptHandle: 'rh-3',
-      Body: validMessageBody('msg-1', 'ext-1'),
+      MessageId: "sqs-3",
+      ReceiptHandle: "rh-3",
+      Body: validMessageBody("msg-1", "ext-1"),
     });
 
-    expect(sqs.deletedCommands.map((c) => c.input.ReceiptHandle)).toEqual(['rh-1', 'rh-2', 'rh-3']);
+    expect(sqs.deletedCommands.map((c) => c.input.ReceiptHandle)).toEqual([
+      "rh-1",
+      "rh-2",
+      "rh-3",
+    ]);
     expect(sqs.sentCommands.length).toBe(0);
     expect(sqs.visibilityCommands.length).toBe(0);
   });
 
-  it('routes permanent parse errors and idempotency conflicts directly to DLQ and acks source', async () => {
+  it("routes permanent parse errors and idempotency conflicts directly to DLQ and acks source", async () => {
     const sqs = new FakeSqsTransport();
     const worker = makeConsumer(sqs, async () => ({
-      outcome: 'conflict',
-      existingTransactionId: 'tx-existing',
-      idempotencyKey: 'provider-a:ext-conflict',
-      message: 'Divergent payload',
+      outcome: "conflict",
+      existingTransactionId: "tx-existing",
+      idempotencyKey: "provider-a:ext-conflict",
+      message: "Divergent payload",
     }));
 
     await worker.handleMessage({
-      MessageId: 'sqs-bad-json',
-      ReceiptHandle: 'rh-bad',
-      Body: '{broken',
+      MessageId: "sqs-bad-json",
+      ReceiptHandle: "rh-bad",
+      Body: "{broken",
       Attributes: { MessageGroupId: walletId },
     });
 
     await worker.handleMessage({
-      MessageId: 'sqs-conflict',
-      ReceiptHandle: 'rh-conflict',
-      Body: validMessageBody('msg-conflict', 'ext-conflict'),
+      MessageId: "sqs-conflict",
+      ReceiptHandle: "rh-conflict",
+      Body: validMessageBody("msg-conflict", "ext-conflict"),
       Attributes: { MessageGroupId: walletId },
     });
 
     expect(sqs.sentCommands.length).toBe(2);
-    const dlq1 = JSON.parse(sqs.sentCommands[0]!.input.MessageBody!) as { reasonCode: string };
-    const dlq2 = JSON.parse(sqs.sentCommands[1]!.input.MessageBody!) as { reasonCode: string };
-    expect(dlq1.reasonCode).toBe('INVALID_JSON');
-    expect(dlq2.reasonCode).toBe('IDEMPOTENCY_CONFLICT');
+    const dlq1 = JSON.parse(sqs.sentCommands[0]!.input.MessageBody!) as {
+      reasonCode: string;
+    };
+    const dlq2 = JSON.parse(sqs.sentCommands[1]!.input.MessageBody!) as {
+      reasonCode: string;
+    };
+    expect(dlq1.reasonCode).toBe("INVALID_JSON");
+    expect(dlq2.reasonCode).toBe("IDEMPOTENCY_CONFLICT");
     expect(sqs.sentCommands[0]!.input.MessageGroupId).toBe(walletId);
     expect(sqs.deletedCommands.map((c) => c.input.ReceiptHandle)).toEqual([
-      'rh-bad',
-      'rh-conflict',
+      "rh-bad",
+      "rh-conflict",
     ]);
   });
 
-  it('schedules visibility backoff on transient errors and moves to DLQ after maxReceiveCount', async () => {
+  it("schedules visibility backoff on transient errors and moves to DLQ after maxReceiveCount", async () => {
     const sqs = new FakeSqsTransport();
     const worker = makeConsumer(
       sqs,
       async () => {
-        throw new TransientInfrastructureError('lock timeout 55P03');
+        throw new TransientInfrastructureError("lock timeout 55P03");
       },
       { maxReceiveCount: 3 },
     );
 
-    // Tentativa 1 (< 3): backoff sem delete
     await worker.handleMessage({
-      MessageId: 'sqs-t1',
-      ReceiptHandle: 'rh-t1',
-      Body: validMessageBody('msg-t1', 'ext-t1'),
-      Attributes: { ApproximateReceiveCount: '1', MessageGroupId: walletId },
+      MessageId: "sqs-t1",
+      ReceiptHandle: "rh-t1",
+      Body: validMessageBody("msg-t1", "ext-t1"),
+      Attributes: { ApproximateReceiveCount: "1", MessageGroupId: walletId },
     });
 
     expect(sqs.deletedCommands.length).toBe(0);
     expect(sqs.sentCommands.length).toBe(0);
     expect(sqs.visibilityCommands.length).toBe(1);
-    expect(sqs.visibilityCommands[0]!.input.VisibilityTimeout).toBeGreaterThanOrEqual(1);
+    expect(
+      sqs.visibilityCommands[0]!.input.VisibilityTimeout,
+    ).toBeGreaterThanOrEqual(1);
 
-    // Tentativa 3 (>= maxReceiveCount): DLQ + delete
     await worker.handleMessage({
-      MessageId: 'sqs-t3',
-      ReceiptHandle: 'rh-t3',
-      Body: validMessageBody('msg-t1', 'ext-t1'),
-      Attributes: { ApproximateReceiveCount: '3', MessageGroupId: walletId },
+      MessageId: "sqs-t3",
+      ReceiptHandle: "rh-t3",
+      Body: validMessageBody("msg-t1", "ext-t1"),
+      Attributes: { ApproximateReceiveCount: "3", MessageGroupId: walletId },
     });
 
     expect(sqs.sentCommands.length).toBe(1);
-    const dlqPayload = JSON.parse(sqs.sentCommands[0]!.input.MessageBody!) as { reasonCode: string };
-    expect(dlqPayload.reasonCode).toBe('MAX_RECEIVE_COUNT_EXCEEDED');
-    expect(sqs.deletedCommands.map((c) => c.input.ReceiptHandle)).toEqual(['rh-t3']);
+    const dlqPayload = JSON.parse(sqs.sentCommands[0]!.input.MessageBody!) as {
+      reasonCode: string;
+    };
+    expect(dlqPayload.reasonCode).toBe("MAX_RECEIVE_COUNT_EXCEEDED");
+    expect(sqs.deletedCommands.map((c) => c.input.ReceiptHandle)).toEqual([
+      "rh-t3",
+    ]);
 
-    // Sanity check backoff monotonicity
     const low = computeVisibilityBackoffSeconds(1, 2, 60, () => 1);
     const high = computeVisibilityBackoffSeconds(4, 2, 60, () => 1);
     expect(high).toBeGreaterThan(low);
   });
 
-  it('enforces concurrency cap and drains in-flight messages gracefully on stop()', async () => {
+  it("enforces concurrency cap and drains in-flight messages gracefully on stop()", async () => {
     const sqs = new FakeSqsTransport();
     sqs.nextMessages = [
-      { MessageId: 'm1', ReceiptHandle: 'r1', Body: validMessageBody('id-1', 'ext-1') },
-      { MessageId: 'm2', ReceiptHandle: 'r2', Body: validMessageBody('id-2', 'ext-2') },
-      { MessageId: 'm3', ReceiptHandle: 'r3', Body: validMessageBody('id-3', 'ext-3') },
+      {
+        MessageId: "m1",
+        ReceiptHandle: "r1",
+        Body: validMessageBody("id-1", "ext-1"),
+      },
+      {
+        MessageId: "m2",
+        ReceiptHandle: "r2",
+        Body: validMessageBody("id-2", "ext-2"),
+      },
+      {
+        MessageId: "m3",
+        ReceiptHandle: "r3",
+        Body: validMessageBody("id-3", "ext-3"),
+      },
     ];
 
     let releaseFirstTwo!: () => void;
@@ -643,10 +685,10 @@ describe('SqsWagerConsumerWorker', () => {
         await gate;
         activeCount -= 1;
         return {
-          outcome: 'processed',
-          transactionId: 'tx',
+          outcome: "processed",
+          transactionId: "tx",
           status: WagerStatus.PROCESSED,
-          balance: { amount: '100.00', currency: 'BRL' },
+          balance: { amount: "100.00", currency: "BRL" },
           referenceTransactionId: null,
           idempotentReplay: false,
         };
@@ -669,19 +711,33 @@ describe('SqsWagerConsumerWorker', () => {
   });
 });
 
-describe('PendingReferenceWorker', () => {
-  it('invokes ReprocessPendingReferenceUseCase with configured attempts and TTL without overlapping ticks', async () => {
-    const calls: Array<{ batchSize?: number; maxAttempts?: number; ttlHours?: number }> = [];
+describe("PendingReferenceWorker", () => {
+  it("invokes ReprocessPendingReferenceUseCase with configured attempts and TTL without overlapping ticks", async () => {
+    const calls: Array<{
+      batchSize?: number;
+      maxAttempts?: number;
+      ttlHours?: number;
+    }> = [];
     const fakeUseCase = {
-      execute: async (cmd: { batchSize?: number; maxAttempts?: number; ttlHours?: number }) => {
+      execute: async (cmd: {
+        batchSize?: number;
+        maxAttempts?: number;
+        ttlHours?: number;
+      }) => {
         calls.push(cmd);
-        return { scanned: 2, processed: 1, rejected: 0, rescheduled: 1, skipped: 0 };
+        return {
+          scanned: 2,
+          processed: 1,
+          rejected: 0,
+          rescheduled: 1,
+          skipped: 0,
+        };
       },
     } as unknown as ReprocessPendingReferenceUseCase;
 
     const worker = new PendingReferenceWorker(fakeUseCase, {
       enabled: false,
-      instanceId: 'test-1',
+      instanceId: "test-1",
       batchSize: 25,
       pollIntervalMs: 1_000,
       maxAttempts: 8,

@@ -1,42 +1,48 @@
-import { describe, expect, it } from 'bun:test';
+import { describe, expect, it } from "bun:test";
 import {
   DuplicateWalletError,
   IdempotencyConflictError,
   ResourceNotFoundError,
-} from '../../src/application/errors/application-errors';
-import type { Clock } from '../../src/application/ports/clock.port';
-import type { IdGenerator } from '../../src/application/ports/id-generator.port';
-import type { InboxRepository, InsertInboxResult } from '../../src/application/ports/inbox.repository';
+} from "../../src/application/errors/application-errors";
+import type { Clock } from "../../src/application/ports/clock.port";
+import type { IdGenerator } from "../../src/application/ports/id-generator.port";
+import type {
+  InboxRepository,
+  InsertInboxResult,
+} from "../../src/application/ports/inbox.repository";
 import type {
   LedgerCursor,
   LedgerPage,
   LedgerRepository,
   WalletLedgerSummary,
-} from '../../src/application/ports/ledger.repository';
-import type { OutboxLagMetrics, OutboxRepository } from '../../src/application/ports/outbox.repository';
+} from "../../src/application/ports/ledger.repository";
+import type {
+  OutboxLagMetrics,
+  OutboxRepository,
+} from "../../src/application/ports/outbox.repository";
 import type {
   TransactionalRepositories,
   TransactionRunner,
-} from '../../src/application/ports/transaction-runner.port';
+} from "../../src/application/ports/transaction-runner.port";
 import type {
   InsertWagerTransactionResult,
   WagerTransactionRepository,
-} from '../../src/application/ports/wager-transaction.repository';
-import type { WalletRepository } from '../../src/application/ports/wallet.repository';
-import { CreateWalletUseCase } from '../../src/application/use-cases/create-wallet.use-case';
-import { ProcessWagerTransactionUseCase } from '../../src/application/use-cases/process-wager-transaction.use-case';
-import { ReprocessPendingReferenceUseCase } from '../../src/application/use-cases/reprocess-pending-reference.use-case';
-import { InboxMessage } from '../../src/domain/messaging/inbox-message';
-import { OutboxMessage } from '../../src/domain/messaging/outbox-message';
-import { computePayloadHash } from '../../src/domain/shared/canonical-hash';
-import { FailureCode } from '../../src/domain/shared/failure-code';
-import { Money } from '../../src/domain/shared/money';
-import { WagerKind } from '../../src/domain/wagering/wager-kind';
-import { WagerStatus } from '../../src/domain/wagering/wager-status';
-import { WagerTransaction } from '../../src/domain/wagering/wager-transaction';
-import { LedgerDirection } from '../../src/domain/wallet/ledger-direction';
-import { Wallet } from '../../src/domain/wallet/wallet';
-import { WalletLedgerEntry } from '../../src/domain/wallet/wallet-ledger-entry';
+} from "../../src/application/ports/wager-transaction.repository";
+import type { WalletRepository } from "../../src/application/ports/wallet.repository";
+import { CreateWalletUseCase } from "../../src/application/use-cases/create-wallet.use-case";
+import { ProcessWagerTransactionUseCase } from "../../src/application/use-cases/process-wager-transaction.use-case";
+import { ReprocessPendingReferenceUseCase } from "../../src/application/use-cases/reprocess-pending-reference.use-case";
+import { InboxMessage } from "../../src/domain/messaging/inbox-message";
+import { OutboxMessage } from "../../src/domain/messaging/outbox-message";
+import { computePayloadHash } from "../../src/domain/shared/canonical-hash";
+import { FailureCode } from "../../src/domain/shared/failure-code";
+import { Money } from "../../src/domain/shared/money";
+import { WagerKind } from "../../src/domain/wagering/wager-kind";
+import { WagerStatus } from "../../src/domain/wagering/wager-status";
+import { WagerTransaction } from "../../src/domain/wagering/wager-transaction";
+import { LedgerDirection } from "../../src/domain/wallet/ledger-direction";
+import { Wallet } from "../../src/domain/wallet/wallet";
+import { WalletLedgerEntry } from "../../src/domain/wallet/wallet-ledger-entry";
 
 class MutableClock implements Clock {
   private current: Date;
@@ -59,7 +65,7 @@ class SequentialIdGenerator implements IdGenerator {
 
   public nextId(): string {
     this.counter += 1;
-    const suffix = String(this.counter).padStart(12, '0');
+    const suffix = String(this.counter).padStart(12, "0");
     return `00000000-0000-4000-8000-${suffix}`;
   }
 }
@@ -147,19 +153,26 @@ class InMemoryTransactionRunner implements TransactionRunner {
     work: (repos: TransactionalRepositories) => Promise<T>,
   ): Promise<T> {
     const draft: InMemoryState = {
-      wallets: new Map([...this.state.wallets.entries()].map(([k, v]) => [k, cloneWallet(v)])),
+      wallets: new Map(
+        [...this.state.wallets.entries()].map(([k, v]) => [k, cloneWallet(v)]),
+      ),
       transactions: new Map(
         [...this.state.transactions.entries()].map(([k, v]) => [k, cloneTx(v)]),
       ),
       ledgerEntries: [...this.state.ledgerEntries],
-      inbox: new Map([...this.state.inbox.entries()].map(([k, v]) => [k, cloneInbox(v)])),
+      inbox: new Map(
+        [...this.state.inbox.entries()].map(([k, v]) => [k, cloneInbox(v)]),
+      ),
       outbox: this.state.outbox.map(cloneOutbox),
     };
 
     const wallets: WalletRepository = {
       insert: async (wallet) => {
         for (const existing of draft.wallets.values()) {
-          if (existing.playerId === wallet.playerId && existing.currency === wallet.currency) {
+          if (
+            existing.playerId === wallet.playerId &&
+            existing.currency === wallet.currency
+          ) {
             throw new DuplicateWalletError(wallet.playerId, wallet.currency);
           }
         }
@@ -187,9 +200,11 @@ class InMemoryTransactionRunner implements TransactionRunner {
     };
 
     const wagerTransactions: WagerTransactionRepository = {
-      insertIfAbsent: async (transaction): Promise<InsertWagerTransactionResult> => {
+      insertIfAbsent: async (
+        transaction,
+      ): Promise<InsertWagerTransactionResult> => {
         if (!draft.wallets.has(transaction.walletId)) {
-          throw new ResourceNotFoundError('Wallet', transaction.walletId);
+          throw new ResourceNotFoundError("Wallet", transaction.walletId);
         }
 
         let byKey: WagerTransaction | null = null;
@@ -208,7 +223,9 @@ class InMemoryTransactionRunner implements TransactionRunner {
         }
 
         if (byKey && byProvExt && byKey.id !== byProvExt.id) {
-          throw new IdempotencyConflictError('Idempotency key collides across multiple records');
+          throw new IdempotencyConflictError(
+            "Idempotency key collides across multiple records",
+          );
         }
 
         const existing = byKey ?? byProvExt;
@@ -219,7 +236,7 @@ class InMemoryTransactionRunner implements TransactionRunner {
             existing.externalTransactionId !== transaction.externalTransactionId
           ) {
             throw new IdempotencyConflictError(
-              'Idempotency key or provider externalTransactionId conflicts',
+              "Idempotency key or provider externalTransactionId conflicts",
             );
           }
           return { inserted: false, existing: cloneTx(existing) };
@@ -238,7 +255,10 @@ class InMemoryTransactionRunner implements TransactionRunner {
       },
       findByProviderExternalId: async (providerId, externalTransactionId) => {
         for (const tx of draft.transactions.values()) {
-          if (tx.providerId === providerId && tx.externalTransactionId === externalTransactionId) {
+          if (
+            tx.providerId === providerId &&
+            tx.externalTransactionId === externalTransactionId
+          ) {
             return cloneTx(tx);
           }
         }
@@ -272,7 +292,11 @@ class InMemoryTransactionRunner implements TransactionRunner {
               tx.nextAttemptAt !== null &&
               tx.nextAttemptAt.getTime() <= now.getTime(),
           )
-          .sort((a, b) => (a.nextAttemptAt?.getTime() ?? 0) - (b.nextAttemptAt?.getTime() ?? 0))
+          .sort(
+            (a, b) =>
+              (a.nextAttemptAt?.getTime() ?? 0) -
+              (b.nextAttemptAt?.getTime() ?? 0),
+          )
           .slice(0, limit)
           .map((tx) => tx.id);
       },
@@ -295,15 +319,22 @@ class InMemoryTransactionRunner implements TransactionRunner {
           .slice(0, params.limit);
         return { entries, nextCursor: null };
       },
-      sumNetBalanceForWallet: async (walletId): Promise<WalletLedgerSummary | null> => {
-        const entries = draft.ledgerEntries.filter((e) => e.walletId === walletId);
+      sumNetBalanceForWallet: async (
+        walletId,
+      ): Promise<WalletLedgerSummary | null> => {
+        const entries = draft.ledgerEntries.filter(
+          (e) => e.walletId === walletId,
+        );
         const first = entries[0];
         if (!first) {
           return null;
         }
         let sum = Money.zero(first.money.currency);
         for (const e of entries) {
-          sum = e.direction === LedgerDirection.CREDIT ? sum.add(e.money) : sum.subtract(e.money);
+          sum =
+            e.direction === LedgerDirection.CREDIT
+              ? sum.add(e.money)
+              : sum.subtract(e.money);
         }
         return {
           currency: first.money.currency,
@@ -336,7 +367,10 @@ class InMemoryTransactionRunner implements TransactionRunner {
         }
       },
       claimPendingBatch: async (now, limit) => {
-        return draft.outbox.filter((m) => m.isDue(now)).slice(0, limit).map(cloneOutbox);
+        return draft.outbox
+          .filter((m) => m.isDue(now))
+          .slice(0, limit)
+          .map(cloneOutbox);
       },
       markPublished: async (id, publishedAt) => {
         const found = draft.outbox.find((m) => m.id === id);
@@ -351,7 +385,13 @@ class InMemoryTransactionRunner implements TransactionRunner {
       }),
     };
 
-    const result = await work({ wallets, wagerTransactions, ledger, inbox, outbox });
+    const result = await work({
+      wallets,
+      wagerTransactions,
+      ledger,
+      inbox,
+      outbox,
+    });
     this.state.wallets = draft.wallets;
     this.state.transactions = draft.transactions;
     this.state.ledgerEntries = draft.ledgerEntries;
@@ -361,293 +401,288 @@ class InMemoryTransactionRunner implements TransactionRunner {
   }
 }
 
-describe('Application Use Cases (Etapa 4 Unit Tests)', () => {
-  it('CreateWallet opens positive balance with OPENING tx + ledger + outbox and rejects duplicates', async () => {
+describe("Application Use Cases (Etapa 4 Unit Tests)", () => {
+  it("CreateWallet opens positive balance with OPENING tx + ledger + outbox and rejects duplicates", async () => {
     const runner = new InMemoryTransactionRunner();
-    const clock = new MutableClock(new Date('2026-11-28T16:00:00.000Z'));
+    const clock = new MutableClock(new Date("2026-11-28T16:00:00.000Z"));
     const ids = new SequentialIdGenerator();
     const createWallet = new CreateWalletUseCase(runner, clock, ids);
 
     const created = await createWallet.execute({
-      playerId: 'player-1',
-      currency: 'BRL',
-      initialBalance: '100.00',
+      playerId: "player-1",
+      currency: "BRL",
+      initialBalance: "100.00",
     });
 
-    expect(created.balance).toEqual({ amount: '100.00', currency: 'BRL' });
+    expect(created.balance).toEqual({ amount: "100.00", currency: "BRL" });
     expect(created.version).toBe(1);
     expect(runner.state.ledgerEntries.length).toBe(1);
     expect(runner.state.transactions.size).toBe(1);
     expect(runner.state.outbox.map((m) => m.eventType)).toEqual([
-      'wagering.transaction.processed',
-      'wallet.balance.changed',
+      "wagering.transaction.processed",
+      "wallet.balance.changed",
     ]);
 
     const zeroWallet = await createWallet.execute({
-      playerId: 'player-2',
-      currency: 'USD',
+      playerId: "player-2",
+      currency: "USD",
     });
-    expect(zeroWallet.balance).toEqual({ amount: '0.00', currency: 'USD' });
+    expect(zeroWallet.balance).toEqual({ amount: "0.00", currency: "USD" });
     expect(runner.state.ledgerEntries.length).toBe(1);
 
     await expect(
-      createWallet.execute({ playerId: 'player-1', currency: 'BRL' }),
+      createWallet.execute({ playerId: "player-1", currency: "BRL" }),
     ).rejects.toThrow(DuplicateWalletError);
   });
 
-  it('handles BET, WIN, LOSS, replay snapshot preservation, conflict, and missing wallet', async () => {
+  it("handles BET, WIN, LOSS, replay snapshot preservation, conflict, and missing wallet", async () => {
     const runner = new InMemoryTransactionRunner();
-    const clock = new MutableClock(new Date('2026-11-28T16:00:00.000Z'));
+    const clock = new MutableClock(new Date("2026-11-28T16:00:00.000Z"));
     const ids = new SequentialIdGenerator();
     const createWallet = new CreateWalletUseCase(runner, clock, ids);
     const processTx = new ProcessWagerTransactionUseCase(runner, clock, ids);
 
     const wallet = await createWallet.execute({
-      playerId: 'player-1',
-      currency: 'BRL',
-      initialBalance: '100.00',
+      playerId: "player-1",
+      currency: "BRL",
+      initialBalance: "100.00",
     });
 
-    // BET 80.00 -> balance 20.00
     const betRes = await processTx.execute({
-      providerId: 'prov-1',
-      externalTransactionId: 'bet-1',
-      idempotencyKey: 'prov-1:bet-1',
-      playerId: 'player-1',
+      providerId: "prov-1",
+      externalTransactionId: "bet-1",
+      idempotencyKey: "prov-1:bet-1",
+      playerId: "player-1",
       walletId: wallet.id,
-      roundId: 'round-1',
-      gameId: 'slot-1',
+      roundId: "round-1",
+      gameId: "slot-1",
       kind: WagerKind.BET,
-      money: { amount: '80.00', currency: 'BRL' },
-      correlationId: 'corr-1',
+      money: { amount: "80.00", currency: "BRL" },
+      correlationId: "corr-1",
     });
-    expect(betRes.outcome).toBe('processed');
-    if (betRes.outcome === 'processed') {
-      expect(betRes.balance.amount).toBe('20.00');
+    expect(betRes.outcome).toBe("processed");
+    if (betRes.outcome === "processed") {
+      expect(betRes.balance.amount).toBe("20.00");
     }
 
-    // LOSS -> processed, balance stays 20.00, wallet version stays 2, NO WalletBalanceChanged
     const outboxBeforeLoss = runner.state.outbox.length;
     const lossRes = await processTx.execute({
-      providerId: 'prov-1',
-      externalTransactionId: 'loss-1',
-      idempotencyKey: 'prov-1:loss-1',
-      playerId: 'player-1',
+      providerId: "prov-1",
+      externalTransactionId: "loss-1",
+      idempotencyKey: "prov-1:loss-1",
+      playerId: "player-1",
       walletId: wallet.id,
-      roundId: 'round-1',
-      gameId: 'slot-1',
+      roundId: "round-1",
+      gameId: "slot-1",
       kind: WagerKind.LOSS,
-      money: { amount: '0.00', currency: 'BRL' },
-      correlationId: 'corr-2',
+      money: { amount: "0.00", currency: "BRL" },
+      correlationId: "corr-2",
     });
-    expect(lossRes.outcome).toBe('processed');
+    expect(lossRes.outcome).toBe("processed");
     expect(runner.state.wallets.get(wallet.id)?.version).toBe(2);
     const lossEvents = runner.state.outbox.slice(outboxBeforeLoss);
-    expect(lossEvents.map((e) => e.eventType)).toEqual(['wagering.transaction.processed']);
+    expect(lossEvents.map((e) => e.eventType)).toEqual([
+      "wagering.transaction.processed",
+    ]);
 
-    // WIN 50.00 -> balance becomes 70.00
     const winRes = await processTx.execute({
-      providerId: 'prov-1',
-      externalTransactionId: 'win-1',
-      idempotencyKey: 'prov-1:win-1',
-      playerId: 'player-1',
+      providerId: "prov-1",
+      externalTransactionId: "win-1",
+      idempotencyKey: "prov-1:win-1",
+      playerId: "player-1",
       walletId: wallet.id,
-      roundId: 'round-1',
-      gameId: 'slot-1',
+      roundId: "round-1",
+      gameId: "slot-1",
       kind: WagerKind.WIN,
-      money: { amount: '50.00', currency: 'BRL' },
-      referenceExternalTransactionId: 'bet-1',
-      correlationId: 'corr-3',
+      money: { amount: "50.00", currency: "BRL" },
+      referenceExternalTransactionId: "bet-1",
+      correlationId: "corr-3",
     });
-    expect(winRes.outcome).toBe('processed');
-    if (winRes.outcome === 'processed') {
-      expect(winRes.balance.amount).toBe('70.00');
+    expect(winRes.outcome).toBe("processed");
+    if (winRes.outcome === "processed") {
+      expect(winRes.balance.amount).toBe("70.00");
     }
 
-    // Replay BET -> MUST return original snapshot 20.00 even though wallet is now 70.00
     const replayRes = await processTx.execute({
-      providerId: 'prov-1',
-      externalTransactionId: 'bet-1',
-      idempotencyKey: 'prov-1:bet-1',
-      playerId: 'player-1',
+      providerId: "prov-1",
+      externalTransactionId: "bet-1",
+      idempotencyKey: "prov-1:bet-1",
+      playerId: "player-1",
       walletId: wallet.id,
-      roundId: 'round-1',
-      gameId: 'slot-1',
+      roundId: "round-1",
+      gameId: "slot-1",
       kind: WagerKind.BET,
-      money: { amount: '80.00', currency: 'BRL' },
-      correlationId: 'corr-1b',
+      money: { amount: "80.00", currency: "BRL" },
+      correlationId: "corr-1b",
     });
-    expect(replayRes.outcome).toBe('replay');
-    if (replayRes.outcome === 'replay') {
+    expect(replayRes.outcome).toBe("replay");
+    if (replayRes.outcome === "replay") {
       expect(replayRes.idempotentReplay).toBe(true);
       expect(replayRes.status).toBe(WagerStatus.PROCESSED);
-      expect(replayRes.balance?.amount).toBe('20.00');
+      expect(replayRes.balance?.amount).toBe("20.00");
     }
 
-    // Divergent payload with same idempotencyKey -> conflict
     const conflictRes = await processTx.execute({
-      providerId: 'prov-1',
-      externalTransactionId: 'bet-1',
-      idempotencyKey: 'prov-1:bet-1',
-      playerId: 'player-1',
+      providerId: "prov-1",
+      externalTransactionId: "bet-1",
+      idempotencyKey: "prov-1:bet-1",
+      playerId: "player-1",
       walletId: wallet.id,
-      roundId: 'round-1',
-      gameId: 'slot-1',
+      roundId: "round-1",
+      gameId: "slot-1",
       kind: WagerKind.BET,
-      money: { amount: '85.00', currency: 'BRL' },
-      correlationId: 'corr-1c',
+      money: { amount: "85.00", currency: "BRL" },
+      correlationId: "corr-1c",
     });
-    expect(conflictRes.outcome).toBe('conflict');
+    expect(conflictRes.outcome).toBe("conflict");
 
-    // Missing wallet -> rejected WALLET_NOT_FOUND
     const missingWalletRes = await processTx.execute({
-      providerId: 'prov-1',
-      externalTransactionId: 'bet-missing-wallet',
-      idempotencyKey: 'prov-1:bet-missing-wallet',
-      playerId: 'player-1',
-      walletId: '99999999-9999-4999-8999-999999999999',
-      roundId: 'round-x',
-      gameId: 'slot-1',
+      providerId: "prov-1",
+      externalTransactionId: "bet-missing-wallet",
+      idempotencyKey: "prov-1:bet-missing-wallet",
+      playerId: "player-1",
+      walletId: "99999999-9999-4999-8999-999999999999",
+      roundId: "round-x",
+      gameId: "slot-1",
       kind: WagerKind.BET,
-      money: { amount: '10.00', currency: 'BRL' },
-      correlationId: 'corr-4',
+      money: { amount: "10.00", currency: "BRL" },
+      correlationId: "corr-4",
     });
-    expect(missingWalletRes.outcome).toBe('rejected');
-    if (missingWalletRes.outcome === 'rejected') {
+    expect(missingWalletRes.outcome).toBe("rejected");
+    if (missingWalletRes.outcome === "rejected") {
       expect(missingWalletRes.failureCode).toBe(FailureCode.WALLET_NOT_FOUND);
     }
   });
 
-  it('supports inboxContext deduplication in the same transaction', async () => {
+  it("supports inboxContext deduplication in the same transaction", async () => {
     const runner = new InMemoryTransactionRunner();
-    const clock = new MutableClock(new Date('2026-11-28T16:00:00.000Z'));
+    const clock = new MutableClock(new Date("2026-11-28T16:00:00.000Z"));
     const ids = new SequentialIdGenerator();
     const createWallet = new CreateWalletUseCase(runner, clock, ids);
     const processTx = new ProcessWagerTransactionUseCase(runner, clock, ids);
 
     const wallet = await createWallet.execute({
-      playerId: 'player-inbox',
-      currency: 'BRL',
-      initialBalance: '50.00',
+      playerId: "player-inbox",
+      currency: "BRL",
+      initialBalance: "50.00",
     });
 
     const msgHash = computePayloadHash({
-      providerId: 'prov-1',
-      externalTransactionId: 'bet-inbox-1',
-      playerId: 'player-inbox',
+      providerId: "prov-1",
+      externalTransactionId: "bet-inbox-1",
+      playerId: "player-inbox",
       walletId: wallet.id,
-      roundId: 'r-inbox',
-      gameId: 'slot-1',
+      roundId: "r-inbox",
+      gameId: "slot-1",
       kind: WagerKind.BET,
-      money: { amount: '15.00', currency: 'BRL' },
+      money: { amount: "15.00", currency: "BRL" },
     });
 
     const first = await processTx.execute({
-      providerId: 'prov-1',
-      externalTransactionId: 'bet-inbox-1',
-      idempotencyKey: 'prov-1:bet-inbox-1',
-      playerId: 'player-inbox',
+      providerId: "prov-1",
+      externalTransactionId: "bet-inbox-1",
+      idempotencyKey: "prov-1:bet-inbox-1",
+      playerId: "player-inbox",
       walletId: wallet.id,
-      roundId: 'r-inbox',
-      gameId: 'slot-1',
+      roundId: "r-inbox",
+      gameId: "slot-1",
       kind: WagerKind.BET,
-      money: { amount: '15.00', currency: 'BRL' },
-      correlationId: 'corr-inb-1',
+      money: { amount: "15.00", currency: "BRL" },
+      correlationId: "corr-inb-1",
       inboxContext: {
-        consumerName: 'wager-sqs',
-        messageId: 'sqs-msg-1',
+        consumerName: "wager-sqs",
+        messageId: "sqs-msg-1",
         payloadHash: msgHash,
       },
     });
-    expect(first.outcome).toBe('processed');
+    expect(first.outcome).toBe("processed");
 
     const redelivery = await processTx.execute({
-      providerId: 'prov-1',
-      externalTransactionId: 'bet-inbox-1',
-      idempotencyKey: 'prov-1:bet-inbox-1',
-      playerId: 'player-inbox',
+      providerId: "prov-1",
+      externalTransactionId: "bet-inbox-1",
+      idempotencyKey: "prov-1:bet-inbox-1",
+      playerId: "player-inbox",
       walletId: wallet.id,
-      roundId: 'r-inbox',
-      gameId: 'slot-1',
+      roundId: "r-inbox",
+      gameId: "slot-1",
       kind: WagerKind.BET,
-      money: { amount: '15.00', currency: 'BRL' },
-      correlationId: 'corr-inb-1',
+      money: { amount: "15.00", currency: "BRL" },
+      correlationId: "corr-inb-1",
       inboxContext: {
-        consumerName: 'wager-sqs',
-        messageId: 'sqs-msg-1',
+        consumerName: "wager-sqs",
+        messageId: "sqs-msg-1",
         payloadHash: msgHash,
       },
     });
-    expect(redelivery.outcome).toBe('replay');
-    if (redelivery.outcome === 'replay') {
-      expect(redelivery.balance?.amount).toBe('35.00');
+    expect(redelivery.outcome).toBe("replay");
+    if (redelivery.outcome === "replay") {
+      expect(redelivery.balance?.amount).toBe("35.00");
     }
   });
 
-  it('queues PENDING_REFERENCE when reference is absent and resolves or expires via ReprocessPendingReferenceUseCase', async () => {
+  it("queues PENDING_REFERENCE when reference is absent and resolves or expires via ReprocessPendingReferenceUseCase", async () => {
     const runner = new InMemoryTransactionRunner();
-    const clock = new MutableClock(new Date('2026-11-28T16:00:00.000Z'));
+    const clock = new MutableClock(new Date("2026-11-28T16:00:00.000Z"));
     const ids = new SequentialIdGenerator();
     const createWallet = new CreateWalletUseCase(runner, clock, ids);
     const processTx = new ProcessWagerTransactionUseCase(runner, clock, ids);
     const reprocess = new ReprocessPendingReferenceUseCase(runner, clock, ids);
 
     const wallet = await createWallet.execute({
-      playerId: 'player-oo',
-      currency: 'BRL',
-      initialBalance: '100.00',
+      playerId: "player-oo",
+      currency: "BRL",
+      initialBalance: "100.00",
     });
 
-    // REFUND arrives before BET
     const pendingRefund = await processTx.execute({
-      providerId: 'prov-1',
-      externalTransactionId: 'refund-before-bet',
-      idempotencyKey: 'prov-1:refund-before-bet',
-      playerId: 'player-oo',
+      providerId: "prov-1",
+      externalTransactionId: "refund-before-bet",
+      idempotencyKey: "prov-1:refund-before-bet",
+      playerId: "player-oo",
       walletId: wallet.id,
-      roundId: 'round-oo',
-      gameId: 'slot-1',
+      roundId: "round-oo",
+      gameId: "slot-1",
       kind: WagerKind.REFUND,
-      money: { amount: '25.00', currency: 'BRL' },
-      referenceExternalTransactionId: 'bet-delayed',
-      correlationId: 'corr-oo-1',
+      money: { amount: "25.00", currency: "BRL" },
+      referenceExternalTransactionId: "bet-delayed",
+      correlationId: "corr-oo-1",
     });
-    expect(pendingRefund.outcome).toBe('pendingReference');
+    expect(pendingRefund.outcome).toBe("pendingReference");
 
-    // Also enqueue a REFUND whose reference NEVER arrives
     const doomedRefund = await processTx.execute({
-      providerId: 'prov-1',
-      externalTransactionId: 'refund-never',
-      idempotencyKey: 'prov-1:refund-never',
-      playerId: 'player-oo',
+      providerId: "prov-1",
+      externalTransactionId: "refund-never",
+      idempotencyKey: "prov-1:refund-never",
+      playerId: "player-oo",
       walletId: wallet.id,
-      roundId: 'round-never',
-      gameId: 'slot-1',
+      roundId: "round-never",
+      gameId: "slot-1",
       kind: WagerKind.REFUND,
-      money: { amount: '10.00', currency: 'BRL' },
-      referenceExternalTransactionId: 'bet-missing-forever',
-      correlationId: 'corr-oo-2',
+      money: { amount: "10.00", currency: "BRL" },
+      referenceExternalTransactionId: "bet-missing-forever",
+      correlationId: "corr-oo-2",
     });
-    expect(doomedRefund.outcome).toBe('pendingReference');
+    expect(doomedRefund.outcome).toBe("pendingReference");
 
-    // Delayed BET arrives
     clock.advanceMs(2_000);
     await processTx.execute({
-      providerId: 'prov-1',
-      externalTransactionId: 'bet-delayed',
-      idempotencyKey: 'prov-1:bet-delayed',
-      playerId: 'player-oo',
+      providerId: "prov-1",
+      externalTransactionId: "bet-delayed",
+      idempotencyKey: "prov-1:bet-delayed",
+      playerId: "player-oo",
       walletId: wallet.id,
-      roundId: 'round-oo',
-      gameId: 'slot-1',
+      roundId: "round-oo",
+      gameId: "slot-1",
       kind: WagerKind.BET,
-      money: { amount: '25.00', currency: 'BRL' },
-      correlationId: 'corr-oo-3',
+      money: { amount: "25.00", currency: "BRL" },
+      correlationId: "corr-oo-3",
     });
 
-    // Advance past initial 5s backoff -> 1st reprocess resolves refund-before-bet and reschedules refund-never
     clock.advanceMs(5_000);
-    const firstBatch = await reprocess.execute({ maxAttempts: 8, ttlHours: 24 });
+    const firstBatch = await reprocess.execute({
+      maxAttempts: 8,
+      ttlHours: 24,
+    });
     expect(firstBatch).toEqual({
       scanned: 2,
       processed: 1,
@@ -655,11 +690,13 @@ describe('Application Use Cases (Etapa 4 Unit Tests)', () => {
       rescheduled: 1,
       skipped: 0,
     });
-    expect(runner.state.wallets.get(wallet.id)?.balance.amount).toBe('100.00');
+    expect(runner.state.wallets.get(wallet.id)?.balance.amount).toBe("100.00");
 
-    // Advance past 24h TTL -> doomedRefund expires and gets REJECTED with REFERENCE_NOT_FOUND
     clock.advanceMs(24 * 60 * 60 * 1_000);
-    const expiredBatch = await reprocess.execute({ maxAttempts: 8, ttlHours: 24 });
+    const expiredBatch = await reprocess.execute({
+      maxAttempts: 8,
+      ttlHours: 24,
+    });
     expect(expiredBatch).toEqual({
       scanned: 1,
       processed: 0,
@@ -668,8 +705,10 @@ describe('Application Use Cases (Etapa 4 Unit Tests)', () => {
       skipped: 0,
     });
 
-    if (doomedRefund.outcome === 'pendingReference') {
-      const doomedTx = runner.state.transactions.get(doomedRefund.transactionId);
+    if (doomedRefund.outcome === "pendingReference") {
+      const doomedTx = runner.state.transactions.get(
+        doomedRefund.transactionId,
+      );
       expect(doomedTx?.status).toBe(WagerStatus.REJECTED);
       expect(doomedTx?.failureCode).toBe(FailureCode.REFERENCE_NOT_FOUND);
     }

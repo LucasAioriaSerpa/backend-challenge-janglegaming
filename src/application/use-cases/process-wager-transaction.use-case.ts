@@ -1,27 +1,32 @@
-import { InboxMessage } from '../../domain/messaging/inbox-message';
-import { computePayloadHash } from '../../domain/shared/canonical-hash';
-import { FailureCode } from '../../domain/shared/failure-code';
-import { Money } from '../../domain/shared/money';
-import { WagerStatus } from '../../domain/wagering/wager-status';
-import { WagerTransaction } from '../../domain/wagering/wager-transaction';
+import { InboxMessage } from "../../domain/messaging/inbox-message";
+import { computePayloadHash } from "../../domain/shared/canonical-hash";
+import { FailureCode } from "../../domain/shared/failure-code";
+import { Money } from "../../domain/shared/money";
+import { WagerStatus } from "../../domain/wagering/wager-status";
+import { WagerTransaction } from "../../domain/wagering/wager-transaction";
 import type {
   ProcessWagerTransactionCommand,
   ProcessWagerTransactionResult,
-} from '../dtos/wager-transaction.dto';
-import { IdempotencyConflictError, ResourceNotFoundError } from '../errors/application-errors';
-import type { Clock } from '../ports/clock.port';
-import type { IdGenerator } from '../ports/id-generator.port';
-import type { TransactionRunner } from '../ports/transaction-runner.port';
-import { settleTransactionAgainstWallet } from './settle-transaction.helper';
+} from "../dtos/wager-transaction.dto";
+import {
+  IdempotencyConflictError,
+  ResourceNotFoundError,
+} from "../errors/application-errors";
+import type { Clock } from "../ports/clock.port";
+import type { IdGenerator } from "../ports/id-generator.port";
+import type { TransactionRunner } from "../ports/transaction-runner.port";
+import { settleTransactionAgainstWallet } from "./settle-transaction.helper";
 
 function toReplayResult(
   existing: WagerTransaction,
-): Extract<ProcessWagerTransactionResult, { readonly outcome: 'replay' }> {
+): Extract<ProcessWagerTransactionResult, { readonly outcome: "replay" }> {
   return {
-    outcome: 'replay',
+    outcome: "replay",
     transactionId: existing.id,
     status: existing.status,
-    balance: existing.balanceAfterSnapshot ? existing.balanceAfterSnapshot.toJSON() : null,
+    balance: existing.balanceAfterSnapshot
+      ? existing.balanceAfterSnapshot.toJSON()
+      : null,
     failureCode: existing.failureCode,
     referenceTransactionId: existing.referenceTransactionId,
     idempotentReplay: true,
@@ -51,7 +56,8 @@ export class ProcessWagerTransactionUseCase {
       gameId: command.gameId,
       kind: command.kind,
       money: money.toJSON(),
-      referenceExternalTransactionId: command.referenceExternalTransactionId ?? null,
+      referenceExternalTransactionId:
+        command.referenceExternalTransactionId ?? null,
     });
 
     const candidateTx = WagerTransaction.create({
@@ -66,7 +72,8 @@ export class ProcessWagerTransactionUseCase {
       gameId: command.gameId,
       kind: command.kind,
       money,
-      referenceExternalTransactionId: command.referenceExternalTransactionId ?? null,
+      referenceExternalTransactionId:
+        command.referenceExternalTransactionId ?? null,
       now,
     });
 
@@ -84,19 +91,24 @@ export class ProcessWagerTransactionUseCase {
               receivedAt: now,
             });
 
-            const inboxInsert = await repos.inbox.insertIfAbsent(candidateInbox);
+            const inboxInsert =
+              await repos.inbox.insertIfAbsent(candidateInbox);
             if (!inboxInsert.inserted) {
               const existingInbox = inboxInsert.existing;
               const existingByInbox =
-                (await repos.wagerTransactions.findByIdempotencyKey(command.idempotencyKey)) ??
+                (await repos.wagerTransactions.findByIdempotencyKey(
+                  command.idempotencyKey,
+                )) ??
                 (await repos.wagerTransactions.findByProviderExternalId(
                   command.providerId,
                   command.externalTransactionId,
                 ));
 
-              if (!existingInbox.matchesPayload(command.inboxContext.payloadHash)) {
+              if (
+                !existingInbox.matchesPayload(command.inboxContext.payloadHash)
+              ) {
                 return {
-                  outcome: 'conflict',
+                  outcome: "conflict",
                   existingTransactionId: existingByInbox?.id ?? null,
                   idempotencyKey: command.idempotencyKey,
                   message: `Inbox message ${command.inboxContext.messageId} already exists with divergent payload`,
@@ -106,7 +118,7 @@ export class ProcessWagerTransactionUseCase {
               if (existingInbox.isProcessed() && existingByInbox !== null) {
                 if (!existingByInbox.matchesPayload(payloadHash)) {
                   return {
-                    outcome: 'conflict',
+                    outcome: "conflict",
                     existingTransactionId: existingByInbox.id,
                     idempotencyKey: existingByInbox.idempotencyKey,
                     message: `Idempotency key ${existingByInbox.idempotencyKey} already exists with divergent payload`,
@@ -121,18 +133,23 @@ export class ProcessWagerTransactionUseCase {
             }
           }
 
-          // Pre-check sem lock evita contenção na wallet em replays já commitados e detecta conflitos antes do lock.
-          const existingByKey = await repos.wagerTransactions.findByIdempotencyKey(
-            command.idempotencyKey,
-          );
-          const existingByExt = await repos.wagerTransactions.findByProviderExternalId(
-            command.providerId,
-            command.externalTransactionId,
-          );
+          const existingByKey =
+            await repos.wagerTransactions.findByIdempotencyKey(
+              command.idempotencyKey,
+            );
+          const existingByExt =
+            await repos.wagerTransactions.findByProviderExternalId(
+              command.providerId,
+              command.externalTransactionId,
+            );
 
-          if (existingByKey !== null && existingByExt !== null && existingByKey.id !== existingByExt.id) {
+          if (
+            existingByKey !== null &&
+            existingByExt !== null &&
+            existingByKey.id !== existingByExt.id
+          ) {
             return {
-              outcome: 'conflict',
+              outcome: "conflict",
               existingTransactionId: existingByKey.id,
               idempotencyKey: existingByKey.idempotencyKey,
               message: `Idempotency key ${existingByKey.idempotencyKey} collides across multiple existing transactions`,
@@ -144,11 +161,15 @@ export class ProcessWagerTransactionUseCase {
             const identityMatches =
               existingPrecheck.idempotencyKey === candidateTx.idempotencyKey &&
               existingPrecheck.providerId === candidateTx.providerId &&
-              existingPrecheck.externalTransactionId === candidateTx.externalTransactionId;
+              existingPrecheck.externalTransactionId ===
+                candidateTx.externalTransactionId;
 
-            if (!identityMatches || !existingPrecheck.matchesPayload(payloadHash)) {
+            if (
+              !identityMatches ||
+              !existingPrecheck.matchesPayload(payloadHash)
+            ) {
               return {
-                outcome: 'conflict',
+                outcome: "conflict",
                 existingTransactionId: existingPrecheck.id,
                 idempotencyKey: existingPrecheck.idempotencyKey,
                 message: `Transaction ${existingPrecheck.idempotencyKey} already exists with divergent payload`,
@@ -163,12 +184,10 @@ export class ProcessWagerTransactionUseCase {
             return toReplayResult(existingPrecheck);
           }
 
-          // Ordem canônica global de lock: wallets (FOR UPDATE) ANTES de INSERT em wager_transactions.
-          // Evita deadlock no PostgreSQL entre FOR KEY SHARE (FK de wager_transactions.wallet_id) e FOR UPDATE em wallets.
           const wallet = await repos.wallets.findByIdForUpdate(candidateTx.walletId);
-          if (!wallet) {
-            throw new ResourceNotFoundError('Wallet', candidateTx.walletId);
-          }
+          if (!wallet) { throw new ResourceNotFoundError('Wallet', candidateTx.walletId); }
+
+          const lockedNow = this.clock.now();
 
           const insertResult = await repos.wagerTransactions.insertIfAbsent(candidateTx);
 
@@ -176,7 +195,7 @@ export class ProcessWagerTransactionUseCase {
             const existing = insertResult.existing;
             if (!existing.matchesPayload(payloadHash)) {
               return {
-                outcome: 'conflict',
+                outcome: "conflict",
                 existingTransactionId: existing.id,
                 idempotencyKey: existing.idempotencyKey,
                 message: `Transaction ${existing.idempotencyKey} already exists with divergent payload`,
@@ -196,10 +215,10 @@ export class ProcessWagerTransactionUseCase {
             idGenerator: this.idGenerator,
             wallet,
             transaction: candidateTx,
-            now,
+            now: lockedNow,
             correlationId: command.correlationId,
             causationId: command.causationId ?? candidateTx.id,
-            mode: 'initial',
+            mode: "initial",
             baseDelayMs: this.pendingRefBaseDelayMs,
           });
 
@@ -208,8 +227,10 @@ export class ProcessWagerTransactionUseCase {
             await repos.inbox.markProcessed(inboxMessage);
           }
 
-          if (settlementResult.outcome === 'rescheduled') {
-            throw new Error('Unexpected rescheduled outcome during initial transaction settlement');
+          if (settlementResult.outcome === "rescheduled") {
+            throw new Error(
+              "Unexpected rescheduled outcome during initial transaction settlement",
+            );
           }
 
           return settlementResult;
@@ -218,7 +239,7 @@ export class ProcessWagerTransactionUseCase {
     } catch (error: unknown) {
       if (error instanceof ResourceNotFoundError) {
         return {
-          outcome: 'rejected',
+          outcome: "rejected",
           transactionId: candidateTx.id,
           status: WagerStatus.REJECTED,
           failureCode: FailureCode.WALLET_NOT_FOUND,
@@ -230,7 +251,7 @@ export class ProcessWagerTransactionUseCase {
 
       if (error instanceof IdempotencyConflictError) {
         return {
-          outcome: 'conflict',
+          outcome: "conflict",
           existingTransactionId: null,
           idempotencyKey: command.idempotencyKey,
           message: error.message,

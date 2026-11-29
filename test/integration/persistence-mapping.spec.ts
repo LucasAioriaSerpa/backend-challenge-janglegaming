@@ -1,21 +1,21 @@
-import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
-import { randomUUID } from 'node:crypto';
-import { MikroORM } from '@mikro-orm/postgresql';
-import config from '../../mikro-orm.config';
-import { DuplicateWalletError } from '../../src/application/errors/application-errors';
-import { WalletBalanceChanged } from '../../src/domain/events/wallet-balance-changed.event';
-import { InboxMessage } from '../../src/domain/messaging/inbox-message';
-import { OutboxMessage } from '../../src/domain/messaging/outbox-message';
-import { computePayloadHash } from '../../src/domain/shared/canonical-hash';
-import { Money } from '../../src/domain/shared/money';
-import { WagerKind } from '../../src/domain/wagering/wager-kind';
-import { WagerStatus } from '../../src/domain/wagering/wager-status';
-import { WagerTransaction } from '../../src/domain/wagering/wager-transaction';
-import { LedgerDirection } from '../../src/domain/wallet/ledger-direction';
-import { Wallet } from '../../src/domain/wallet/wallet';
-import { MikroOrmTransactionRunner } from '../../src/infrastructure/persistence/mikroorm/mikroorm-transaction-runner';
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { randomUUID } from "node:crypto";
+import { MikroORM } from "@mikro-orm/postgresql";
+import config from "../../mikro-orm.config";
+import { DuplicateWalletError } from "../../src/application/errors/application-errors";
+import { WalletBalanceChanged } from "../../src/domain/events/wallet-balance-changed.event";
+import { InboxMessage } from "../../src/domain/messaging/inbox-message";
+import { OutboxMessage } from "../../src/domain/messaging/outbox-message";
+import { computePayloadHash } from "../../src/domain/shared/canonical-hash";
+import { Money } from "../../src/domain/shared/money";
+import { WagerKind } from "../../src/domain/wagering/wager-kind";
+import { WagerStatus } from "../../src/domain/wagering/wager-status";
+import { WagerTransaction } from "../../src/domain/wagering/wager-transaction";
+import { LedgerDirection } from "../../src/domain/wallet/ledger-direction";
+import { Wallet } from "../../src/domain/wallet/wallet";
+import { MikroOrmTransactionRunner } from "../../src/infrastructure/persistence/mikroorm/mikroorm-transaction-runner";
 
-describe('PostgreSQL Persistence & MikroORM Mapping Integration', () => {
+describe("PostgreSQL Persistence & MikroORM Mapping Integration", () => {
   let orm: MikroORM;
   let txRunner: MikroOrmTransactionRunner;
 
@@ -32,18 +32,18 @@ describe('PostgreSQL Persistence & MikroORM Mapping Integration', () => {
     await (orm as MikroORM | undefined)?.close(true);
   });
 
-  it('persists and rehydrates Wallet with numeric(19,2) Money precision and enforces unique (player_id, currency)', async () => {
+  it("persists and rehydrates Wallet with numeric(19,2) Money precision and enforces unique (player_id, currency)", async () => {
     const walletId = randomUUID();
     const openingTxId = randomUUID();
     const openingEntryId = randomUUID();
     const playerId = `player-${randomUUID()}`;
-    const now = new Date('2026-11-28T14:00:00.000Z');
+    const now = new Date("2026-11-28T14:00:00.000Z");
 
     const { wallet, ledgerEntry } = Wallet.open({
       id: walletId,
       playerId,
-      currency: 'BRL',
-      initialBalance: Money.from('12345678901234.56', 'BRL'),
+      currency: "BRL",
+      initialBalance: Money.from("12345678901234.56", "BRL"),
       openingTransactionId: openingTxId,
       openingLedgerEntryId: openingEntryId,
       now,
@@ -52,12 +52,12 @@ describe('PostgreSQL Persistence & MikroORM Mapping Integration', () => {
     const openingTx = WagerTransaction.createOpening({
       id: openingTxId,
       payloadHash: computePayloadHash({
-        providerId: '__internal__',
+        providerId: "__internal__",
         externalTransactionId: `opening:${walletId}`,
         playerId,
         walletId,
         roundId: `opening:${walletId}`,
-        gameId: '__internal__',
+        gameId: "__internal__",
         kind: WagerKind.OPENING,
         money: wallet.balance.toJSON(),
       }),
@@ -80,14 +80,14 @@ describe('PostgreSQL Persistence & MikroORM Mapping Integration', () => {
     });
 
     expect(loaded).not.toBeNull();
-    expect(loaded?.balance.amount).toBe('12345678901234.56');
-    expect(loaded?.balance.currency).toBe('BRL');
+    expect(loaded?.balance.amount).toBe("12345678901234.56");
+    expect(loaded?.balance.currency).toBe("BRL");
     expect(loaded?.version).toBe(1);
 
     const duplicate = Wallet.open({
       id: randomUUID(),
       playerId,
-      currency: 'BRL',
+      currency: "BRL",
       now,
     });
 
@@ -98,15 +98,15 @@ describe('PostgreSQL Persistence & MikroORM Mapping Integration', () => {
     ).rejects.toThrow(DuplicateWalletError);
   });
 
-  it('persists WagerTransaction, WalletLedgerEntry, InboxMessage, OutboxMessage and supports cursor pagination & SKIP LOCKED', async () => {
+  it("persists WagerTransaction, WalletLedgerEntry, InboxMessage, OutboxMessage and supports cursor pagination & SKIP LOCKED", async () => {
     const walletId = randomUUID();
     const playerId = `player-${randomUUID()}`;
-    const now = new Date('2026-11-28T15:00:00.000Z');
+    const now = new Date("2026-11-28T15:00:00.000Z");
 
     const { wallet } = Wallet.open({
       id: walletId,
       playerId,
-      currency: 'BRL',
+      currency: "BRL",
       now,
     });
 
@@ -116,41 +116,40 @@ describe('PostgreSQL Persistence & MikroORM Mapping Integration', () => {
 
     const bet1Id = randomUUID();
     const bet1ExtId = `ext-${randomUUID()}`;
-    const bet1Money = Money.from('40.10', 'BRL');
+    const bet1Money = Money.from("40.10", "BRL");
     const bet1Hash = computePayloadHash({
-      providerId: 'prov-int',
+      providerId: "prov-int",
       externalTransactionId: bet1ExtId,
       playerId,
       walletId,
-      roundId: 'round-1',
-      gameId: 'slot-1',
+      roundId: "round-1",
+      gameId: "slot-1",
       kind: WagerKind.BET,
       money: bet1Money.toJSON(),
     });
 
-    // Credita primeiro para ter saldo
     const creditTxId = randomUUID();
     const creditExtId = `ext-win-${randomUUID()}`;
-    const creditMoney = Money.from('100.00', 'BRL');
+    const creditMoney = Money.from("100.00", "BRL");
     const creditTx = WagerTransaction.create({
       id: creditTxId,
-      providerId: 'prov-int',
+      providerId: "prov-int",
       externalTransactionId: creditExtId,
       idempotencyKey: `prov-int:${creditExtId}`,
       payloadHash: computePayloadHash({
-        providerId: 'prov-int',
+        providerId: "prov-int",
         externalTransactionId: creditExtId,
         playerId,
         walletId,
-        roundId: 'round-1',
-        gameId: 'slot-1',
+        roundId: "round-1",
+        gameId: "slot-1",
         kind: WagerKind.WIN,
         money: creditMoney.toJSON(),
       }),
       walletId,
       playerId,
-      roundId: 'round-1',
-      gameId: 'slot-1',
+      roundId: "round-1",
+      gameId: "slot-1",
       kind: WagerKind.WIN,
       money: creditMoney,
       now,
@@ -158,14 +157,14 @@ describe('PostgreSQL Persistence & MikroORM Mapping Integration', () => {
 
     const bet1Tx = WagerTransaction.create({
       id: bet1Id,
-      providerId: 'prov-int',
+      providerId: "prov-int",
       externalTransactionId: bet1ExtId,
       idempotencyKey: `prov-int:${bet1ExtId}`,
       payloadHash: bet1Hash,
       walletId,
       playerId,
-      roundId: 'round-1',
-      gameId: 'slot-1',
+      roundId: "round-1",
+      gameId: "slot-1",
       kind: WagerKind.BET,
       money: bet1Money,
       now: new Date(now.getTime() + 1000),
@@ -173,7 +172,7 @@ describe('PostgreSQL Persistence & MikroORM Mapping Integration', () => {
 
     const inbox = InboxMessage.receive({
       id: randomUUID(),
-      consumerName: 'wager-worker',
+      consumerName: "wager-worker",
       messageId: `sqs-${randomUUID()}`,
       payloadHash: bet1Hash,
       receivedAt: now,
@@ -233,18 +232,17 @@ describe('PostgreSQL Persistence & MikroORM Mapping Integration', () => {
       await repos.outbox.enqueue([outboxMsg]);
     });
 
-    // Verifica idempotência no insertIfAbsent de wagerTransactions e inbox
     await txRunner.runInTransaction(async (repos) => {
       const duplicateTx = WagerTransaction.create({
         id: randomUUID(),
-        providerId: 'prov-int',
+        providerId: "prov-int",
         externalTransactionId: bet1ExtId,
         idempotencyKey: `prov-int:${bet1ExtId}`,
         payloadHash: bet1Hash,
         walletId,
         playerId,
-        roundId: 'round-1',
-        gameId: 'slot-1',
+        roundId: "round-1",
+        gameId: "slot-1",
         kind: WagerKind.BET,
         money: bet1Money,
         now,
@@ -255,7 +253,7 @@ describe('PostgreSQL Persistence & MikroORM Mapping Integration', () => {
       if (!txRes.inserted) {
         expect(txRes.existing.id).toBe(bet1Id);
         expect(txRes.existing.status).toBe(WagerStatus.PROCESSED);
-        expect(txRes.existing.balanceAfterSnapshot?.amount).toBe('59.90');
+        expect(txRes.existing.balanceAfterSnapshot?.amount).toBe("59.90");
       }
 
       const duplicateInbox = InboxMessage.receive({
@@ -271,7 +269,6 @@ describe('PostgreSQL Persistence & MikroORM Mapping Integration', () => {
         expect(inboxRes.existing.isProcessed()).toBe(true);
       }
 
-      // Paginação keyset (1 por página) e soma de reconciliação
       const page1 = await repos.ledger.findByWalletIdPaginated({
         walletId,
         limit: 1,
@@ -290,10 +287,9 @@ describe('PostgreSQL Persistence & MikroORM Mapping Integration', () => {
       expect(page2.nextCursor).toBeNull();
 
       const summary = await repos.ledger.sumNetBalanceForWallet(walletId);
-      expect(summary?.computedBalance).toBe('59.90');
+      expect(summary?.computedBalance).toBe("59.90");
       expect(summary?.entryCount).toBe(2);
 
-      // Outbox SKIP LOCKED + markPublished
       const claimed = await repos.outbox.claimPendingBatch(
         new Date(now.getTime() + 5000),
         10,

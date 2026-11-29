@@ -6,14 +6,14 @@ interface PgErrorLike {
 }
 
 const TRANSIENT_SQL_STATES = new Set<string>([
-  '40001', // serialization_failure
-  '40P01', // deadlock_detected
-  '55P03', // lock_not_available / lock_timeout
-  '57014', // query_canceled / statement_timeout
-  '53300', // too_many_connections
-  '57P01', // admin_shutdown
-  '57P02', // crash_shutdown
-  '57P03', // cannot_connect_now
+  '40001',
+  '40P01',
+  '55P03',
+  '57014',
+  '53300',
+  '57P01',
+  '57P02',
+  '57P03',
 ]);
 
 const TRANSIENT_NODE_CODES = new Set<string>([
@@ -84,9 +84,9 @@ export function isTransientPgError(error: unknown): boolean {
 }
 
 const LOCK_CONFLICT_SQL_STATES = new Set<string>([
-  '40001', // serialization_failure
-  '40P01', // deadlock_detected
-  '55P03', // lock_not_available / lock_timeout
+  '40001',
+  '40P01',
+  '55P03',
 ]);
 
 export function extractLockConflictSqlState(error: unknown): string | null {

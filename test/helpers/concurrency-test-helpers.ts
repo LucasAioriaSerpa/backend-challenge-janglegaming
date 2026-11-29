@@ -1,14 +1,14 @@
-import { expect } from 'bun:test';
-import { createServer } from 'node:net';
+import { expect } from "bun:test";
+import { createServer } from "node:net";
 import {
   CreateQueueCommand,
   GetQueueAttributesCommand,
   GetQueueUrlCommand,
   type SQSClient,
-} from '@aws-sdk/client-sqs';
-import type { MikroORM } from '@mikro-orm/postgresql';
-import Decimal from 'decimal.js';
-import { LedgerDirection } from '../../src/domain/wallet/ledger-direction';
+} from "@aws-sdk/client-sqs";
+import type { MikroORM } from "@mikro-orm/postgresql";
+import Decimal from "decimal.js";
+import { LedgerDirection } from "../../src/domain/wallet/ledger-direction";
 
 export interface WalletLedgerReconciliationAssertion {
   readonly walletId: string;
@@ -40,7 +40,9 @@ export async function assertWalletMatchesLedger(
   const walletRow = walletRows[0];
   expect(walletRow).toBeDefined();
   if (!walletRow) {
-    throw new Error(`Wallet not found during ledger consistency check: ${walletId}`);
+    throw new Error(
+      `Wallet not found during ledger consistency check: ${walletId}`,
+    );
   }
 
   const normalizedWalletBalance = new Decimal(walletRow.balance).toFixed(2);
@@ -70,8 +72,13 @@ export async function assertWalletMatchesLedger(
     [walletId],
   );
 
-  const aggregate = aggregateRows[0] ?? { computed_balance: '0.00', entry_count: 0 };
-  const sqlReconstructedBalance = new Decimal(aggregate.computed_balance).toFixed(2);
+  const aggregate = aggregateRows[0] ?? {
+    computed_balance: "0.00",
+    entry_count: 0,
+  };
+  const sqlReconstructedBalance = new Decimal(
+    aggregate.computed_balance,
+  ).toFixed(2);
 
   const entries = await orm.em.execute<
     Array<{
@@ -98,7 +105,7 @@ export async function assertWalletMatchesLedger(
 
   expect(entries.length).toBe(Number(aggregate.entry_count));
 
-  let runningBalance = new Decimal('0.00');
+  let runningBalance = new Decimal("0.00");
   for (const entry of entries) {
     const amount = new Decimal(entry.amount);
     const before = new Decimal(entry.balance_before);
@@ -123,7 +130,9 @@ export async function assertWalletMatchesLedger(
   expect(normalizedWalletBalance).toBe(sequentialReconstructedBalance);
 
   if (expectedBalance !== undefined) {
-    expect(normalizedWalletBalance).toBe(new Decimal(expectedBalance).toFixed(2));
+    expect(normalizedWalletBalance).toBe(
+      new Decimal(expectedBalance).toFixed(2),
+    );
   }
 
   return {
@@ -173,7 +182,7 @@ export async function waitUntil<T>(
   }
 
   const reason =
-    lastError instanceof Error ? ` (last error: ${lastError.message})` : '';
+    lastError instanceof Error ? ` (last error: ${lastError.message})` : "";
   throw new Error(
     `Timed out after ${timeoutMs}ms waiting for: ${options.description}${reason}`,
   );
@@ -183,11 +192,13 @@ export async function findFreePort(): Promise<number> {
   return new Promise<number>((resolve, reject) => {
     const server = createServer();
     server.unref();
-    server.on('error', reject);
-    server.listen(0, '127.0.0.1', () => {
+    server.on("error", reject);
+    server.listen(0, "127.0.0.1", () => {
       const address = server.address();
-      if (!address || typeof address === 'string') {
-        server.close(() => reject(new Error('Unable to resolve ephemeral port')));
+      if (!address || typeof address === "string") {
+        server.close(() =>
+          reject(new Error("Unable to resolve ephemeral port")),
+        );
         return;
       }
       const assignedPort = address.port;
@@ -202,30 +213,35 @@ export async function findFreePort(): Promise<number> {
   });
 }
 
-export async function ensureFifoQueues(sqs: SQSClient): Promise<{
+export async function ensureFifoQueues(
+  sqs: SQSClient,
+  suffix = "",
+): Promise<{
   readonly wagerQueueUrl: string;
   readonly dlqQueueUrl: string;
   readonly eventsQueueUrl: string;
 }> {
+  const queueSuffix = suffix ? `-${suffix}` : "";
+
   const getOrCreate = async (
     queueName: string,
     extraAttributes: Record<string, string> = {},
   ): Promise<string> => {
     try {
-      const existing = await sqs.send(new GetQueueUrlCommand({ QueueName: queueName }));
+      const existing = await sqs.send(
+        new GetQueueUrlCommand({ QueueName: queueName }),
+      );
       if (existing.QueueUrl) {
         return existing.QueueUrl;
       }
-    } catch {
-      // Queue does not exist yet
-    }
+    } catch {}
 
     const created = await sqs.send(
       new CreateQueueCommand({
         QueueName: queueName,
         Attributes: {
-          FifoQueue: 'true',
-          ContentBasedDeduplication: 'false',
+          FifoQueue: "true",
+          ContentBasedDeduplication: "false",
           ...extraAttributes,
         },
       }),
@@ -237,27 +253,29 @@ export async function ensureFifoQueues(sqs: SQSClient): Promise<{
     return created.QueueUrl;
   };
 
-  const dlqQueueUrl = await getOrCreate('wager-transactions-dlq.fifo');
+  const dlqQueueUrl = await getOrCreate(
+    `wager-transactions-dlq${queueSuffix}.fifo`,
+  );
   const dlqAttrs = await sqs.send(
     new GetQueueAttributesCommand({
       QueueUrl: dlqQueueUrl,
-      AttributeNames: ['QueueArn'],
+      AttributeNames: ["QueueArn"],
     }),
   );
   const dlqArn = dlqAttrs.Attributes?.QueueArn;
 
   const wagerQueueUrl = await getOrCreate(
-    'wager-transactions.fifo',
+    `wager-transactions${queueSuffix}.fifo`,
     dlqArn
       ? {
           RedrivePolicy: JSON.stringify({
             deadLetterTargetArn: dlqArn,
-            maxReceiveCount: '5',
+            maxReceiveCount: "5",
           }),
         }
       : {},
   );
-  const eventsQueueUrl = await getOrCreate('wager-events.fifo');
+  const eventsQueueUrl = await getOrCreate(`wager-events${queueSuffix}.fifo`);
 
   return { wagerQueueUrl, dlqQueueUrl, eventsQueueUrl };
 }
@@ -284,7 +302,7 @@ async function streamToBuffer(
   stream: ReadableStream<Uint8Array> | number | null | undefined,
   append: (chunk: string) => void,
 ): Promise<void> {
-  if (!stream || typeof stream === 'number') {
+  if (!stream || typeof stream === "number") {
     return;
   }
   const reader = stream.getReader();
@@ -299,16 +317,16 @@ async function streamToBuffer(
         append(decoder.decode(value, { stream: true }));
       }
     }
-  } catch {
-    // Ignore stream close errors during shutdown
-  }
+  } catch {}
 }
 
-export async function spawnAppInstance(options: SpawnAppOptions): Promise<SpawnedAppInstance> {
+export async function spawnAppInstance(
+  options: SpawnAppOptions,
+): Promise<SpawnedAppInstance> {
   const port = options.httpServerEnabled ? await findFreePort() : null;
   const baseUrl = port !== null ? `http://127.0.0.1:${port}` : null;
 
-  let logs = '';
+  let logs = "";
   const appendLog = (chunk: string): void => {
     logs = (logs + chunk).slice(-32_000);
   };
@@ -321,22 +339,24 @@ export async function spawnAppInstance(options: SpawnAppOptions): Promise<Spawne
   }
 
   Object.assign(env, {
-    NODE_ENV: 'production',
+    NODE_ENV: "production",
     INSTANCE_ID: options.instanceId,
-    HTTP_SERVER_ENABLED: options.httpServerEnabled ? 'true' : 'false',
-    SQS_CONSUMER_ENABLED: options.sqsConsumerEnabled ? 'true' : 'false',
-    OUTBOX_PUBLISHER_ENABLED: options.outboxPublisherEnabled ? 'true' : 'false',
-    PENDING_REF_WORKER_ENABLED: options.pendingRefWorkerEnabled ? 'true' : 'false',
-    SHUTDOWN_GRACE_PERIOD_MS: '5000',
+    HTTP_SERVER_ENABLED: options.httpServerEnabled ? "true" : "false",
+    SQS_CONSUMER_ENABLED: options.sqsConsumerEnabled ? "true" : "false",
+    OUTBOX_PUBLISHER_ENABLED: options.outboxPublisherEnabled ? "true" : "false",
+    PENDING_REF_WORKER_ENABLED: options.pendingRefWorkerEnabled
+      ? "true"
+      : "false",
+    SHUTDOWN_GRACE_PERIOD_MS: "5000",
     ...(port !== null ? { PORT: String(port) } : {}),
     ...(options.extraEnv ?? {}),
   });
 
-  const child = Bun.spawn(['bun', 'run', 'src/main.ts'], {
+  const child = Bun.spawn(["bun", "run", "src/main.ts"], {
     cwd: process.cwd(),
     env,
-    stdout: 'pipe',
-    stderr: 'pipe',
+    stdout: "pipe",
+    stderr: "pipe",
   });
 
   void streamToBuffer(child.stdout, appendLog);
@@ -370,7 +390,7 @@ export async function spawnAppInstance(options: SpawnAppOptions): Promise<Spawne
               `Worker process ${options.instanceId} exited prematurely with code ${child.exitCode}. Logs:\n${logs}`,
             );
           }
-          return logs.includes('app.bootstrap.started') ? true : false;
+          return logs.includes("app.bootstrap.started") ? true : false;
         },
         {
           timeoutMs: startupTimeoutMs,
@@ -407,17 +427,17 @@ export async function stopAppInstance(
     return instance.process.exitCode;
   }
 
-  instance.process.kill('SIGTERM');
+  instance.process.kill("SIGTERM");
 
   const exited = await Promise.race([
     instance.process.exited.then((code) => code),
-    new Promise<'timeout'>((resolve) => {
-      setTimeout(() => resolve('timeout'), timeoutMs);
+    new Promise<"timeout">((resolve) => {
+      setTimeout(() => resolve("timeout"), timeoutMs);
     }),
   ]);
 
-  if (exited === 'timeout') {
-    instance.process.kill('SIGKILL');
+  if (exited === "timeout") {
+    instance.process.kill("SIGKILL");
     return instance.process.exited;
   }
 

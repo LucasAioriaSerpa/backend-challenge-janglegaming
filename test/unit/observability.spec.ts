@@ -404,7 +404,6 @@ describe('Observability: AsyncLocalStorage Structured Logger & Prometheus /metri
         money: { amount: '20.00', currency: 'BRL' },
       };
 
-      // Processed BET
       const r1 = await fetch(`${baseUrl}/wagering/transactions`, {
         method: 'POST',
         headers: {
@@ -416,7 +415,6 @@ describe('Observability: AsyncLocalStorage Structured Logger & Prometheus /metri
       });
       expect(r1.status).toBe(200);
 
-      // Idempotent Replay
       const r2 = await fetch(`${baseUrl}/wagering/transactions`, {
         method: 'POST',
         headers: {
@@ -428,7 +426,6 @@ describe('Observability: AsyncLocalStorage Structured Logger & Prometheus /metri
       });
       expect(r2.status).toBe(200);
 
-      // Rejected BET (insufficient funds)
       const r3 = await fetch(`${baseUrl}/wagering/transactions`, {
         method: 'POST',
         headers: {
@@ -444,7 +441,6 @@ describe('Observability: AsyncLocalStorage Structured Logger & Prometheus /metri
       });
       expect(r3.status).toBe(422);
 
-      // Scrape /metrics WITHOUT Authorization header (must remain @Public())
       const metricsRes = await fetch(`${baseUrl}/metrics`);
       expect(metricsRes.status).toBe(200);
       expect(metricsRes.headers.get('content-type')).toContain('text/plain');

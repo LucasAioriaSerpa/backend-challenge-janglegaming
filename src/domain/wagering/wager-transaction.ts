@@ -9,21 +9,6 @@ import { LedgerDirection } from '../wallet/ledger-direction';
 import { WagerKind } from './wager-kind';
 import { WagerStatus } from './wager-status';
 
-/**
- * Máquina de estados da WagerTransaction:
- *
- *   PENDING ──────────────┬──► PROCESSED          (terminal)
- *                         ├──► REJECTED           (terminal)
- *                         ├──► PENDING_REFERENCE  (aguardando referência via worker)
- *                         └──► FAILED             (terminal - erro permanente)
- *
- *   PENDING_REFERENCE ────┬──► PROCESSED          (terminal)
- *                         ├──► REJECTED           (terminal - regra ou TTL/tentativas esgotados)
- *                         └──► FAILED             (terminal - erro permanente)
- *
- * Qualquer transição partindo de um estado terminal (PROCESSED, REJECTED, FAILED)
- * lança InvalidTransactionStateError.
- */
 const ALLOWED_TRANSITIONS: Readonly<Record<WagerStatus, ReadonlySet<WagerStatus>>> = {
   [WagerStatus.PENDING]: new Set([
     WagerStatus.PROCESSED,

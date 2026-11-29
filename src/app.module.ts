@@ -1,4 +1,4 @@
-import { type SQSClient } from '@aws-sdk/client-sqs';
+import { type SQSClient } from "@aws-sdk/client-sqs";
 import {
   type DynamicModule,
   Inject,
@@ -8,61 +8,61 @@ import {
   type OnApplicationShutdown,
   Optional,
   type Provider,
-} from '@nestjs/common';
-import { APP_FILTER, APP_GUARD } from '@nestjs/core';
-import { MikroORM } from '@mikro-orm/postgresql';
-import mikroOrmConfig from '../mikro-orm.config';
-import type { Clock } from './application/ports/clock.port';
-import type { IdGenerator } from './application/ports/id-generator.port';
+} from "@nestjs/common";
+import { APP_FILTER, APP_GUARD } from "@nestjs/core";
+import { MikroORM } from "@mikro-orm/postgresql";
+import mikroOrmConfig from "../mikro-orm.config";
+import type { Clock } from "./application/ports/clock.port";
+import type { IdGenerator } from "./application/ports/id-generator.port";
 import type {
   MessagePublisher,
   PublishMessageReceipt,
-} from './application/ports/message-publisher.port';
-import type { ProviderIdentityPort } from './application/ports/provider-identity.port';
-import type { TransactionRunner } from './application/ports/transaction-runner.port';
-import { CreateWalletUseCase } from './application/use-cases/create-wallet.use-case';
-import { GetWagerTransactionUseCase } from './application/use-cases/get-wager-transaction.use-case';
-import { GetWalletLedgerUseCase } from './application/use-cases/get-wallet-ledger.use-case';
-import { GetWalletUseCase } from './application/use-cases/get-wallet.use-case';
-import { ProcessWagerTransactionUseCase } from './application/use-cases/process-wager-transaction.use-case';
-import { PublishOutboxBatchUseCase } from './application/use-cases/publish-outbox-batch.use-case';
-import { ReconcileWalletUseCase } from './application/use-cases/reconcile-wallet.use-case';
-import { ReprocessPendingReferenceUseCase } from './application/use-cases/reprocess-pending-reference.use-case';
-import type { OutboxMessage } from './domain/messaging/outbox-message';
-import { NoopProviderIdentityAdapter } from './infrastructure/auth/noop-provider-identity.adapter';
-import { DI_TOKENS } from './infrastructure/config/di-tokens';
+} from "./application/ports/message-publisher.port";
+import type { ProviderIdentityPort } from "./application/ports/provider-identity.port";
+import type { TransactionRunner } from "./application/ports/transaction-runner.port";
+import { CreateWalletUseCase } from "./application/use-cases/create-wallet.use-case";
+import { GetWagerTransactionUseCase } from "./application/use-cases/get-wager-transaction.use-case";
+import { GetWalletLedgerUseCase } from "./application/use-cases/get-wallet-ledger.use-case";
+import { GetWalletUseCase } from "./application/use-cases/get-wallet.use-case";
+import { ProcessWagerTransactionUseCase } from "./application/use-cases/process-wager-transaction.use-case";
+import { PublishOutboxBatchUseCase } from "./application/use-cases/publish-outbox-batch.use-case";
+import { ReconcileWalletUseCase } from "./application/use-cases/reconcile-wallet.use-case";
+import { ReprocessPendingReferenceUseCase } from "./application/use-cases/reprocess-pending-reference.use-case";
+import type { OutboxMessage } from "./domain/messaging/outbox-message";
+import { NoopProviderIdentityAdapter } from "./infrastructure/auth/noop-provider-identity.adapter";
+import { DI_TOKENS } from "./infrastructure/config/di-tokens";
 import {
   loadMessagingConfig,
   type MessagingConfig,
-} from './infrastructure/config/messaging.config';
-import { SystemClock } from './infrastructure/config/system-clock.adapter';
-import { UuidIdGenerator } from './infrastructure/config/uuid-id-generator.adapter';
+} from "./infrastructure/config/messaging.config";
+import { SystemClock } from "./infrastructure/config/system-clock.adapter";
+import { UuidIdGenerator } from "./infrastructure/config/uuid-id-generator.adapter";
 import {
   type ReadinessStatus,
   ReadinessProbeService,
-} from './infrastructure/health/readiness-probe.service';
-import { OutboxPublisherWorker } from './infrastructure/messaging/outbox/outbox-publisher.worker';
-import { SqsOutboxPublisherAdapter } from './infrastructure/messaging/outbox/sqs-outbox-publisher.adapter';
-import { createSqsClient } from './infrastructure/messaging/sqs/sqs-client.factory';
+} from "./infrastructure/health/readiness-probe.service";
+import { OutboxPublisherWorker } from "./infrastructure/messaging/outbox/outbox-publisher.worker";
+import { SqsOutboxPublisherAdapter } from "./infrastructure/messaging/outbox/sqs-outbox-publisher.adapter";
+import { createSqsClient } from "./infrastructure/messaging/sqs/sqs-client.factory";
 import {
   type SqsTransport,
   SqsWagerConsumerWorker,
-} from './infrastructure/messaging/sqs/sqs-wager-consumer.worker';
-import { PendingReferenceWorker } from './infrastructure/messaging/workers/pending-reference.worker';
+} from "./infrastructure/messaging/sqs/sqs-wager-consumer.worker";
+import { PendingReferenceWorker } from "./infrastructure/messaging/workers/pending-reference.worker";
 import {
   MetricsService,
   type OutboxLagReader,
-} from './infrastructure/observability/metrics.service';
-import { StructuredLoggerService } from './infrastructure/observability/structured-logger.service';
-import { MikroOrmTransactionRunner } from './infrastructure/persistence/mikroorm/mikroorm-transaction-runner';
-import { MikroOrmOutboxRepository } from './infrastructure/persistence/mikroorm/repositories/mikroorm-outbox.repository';
-import { HealthController } from './interfaces/http/controllers/health.controller';
-import { MetricsController } from './interfaces/http/controllers/metrics.controller';
-import { WageringController } from './interfaces/http/controllers/wagering.controller';
-import { WalletsController } from './interfaces/http/controllers/wallets.controller';
-import { GlobalExceptionFilter } from './interfaces/http/filters/global-exception.filter';
-import { ProviderAuthGuard } from './interfaces/http/guards/provider-auth.guard';
-import { CorrelationIdMiddleware } from './interfaces/http/middleware/correlation-id.middleware';
+} from "./infrastructure/observability/metrics.service";
+import { StructuredLoggerService } from "./infrastructure/observability/structured-logger.service";
+import { MikroOrmTransactionRunner } from "./infrastructure/persistence/mikroorm/mikroorm-transaction-runner";
+import { MikroOrmOutboxRepository } from "./infrastructure/persistence/mikroorm/repositories/mikroorm-outbox.repository";
+import { HealthController } from "./interfaces/http/controllers/health.controller";
+import { MetricsController } from "./interfaces/http/controllers/metrics.controller";
+import { WageringController } from "./interfaces/http/controllers/wagering.controller";
+import { WalletsController } from "./interfaces/http/controllers/wallets.controller";
+import { GlobalExceptionFilter } from "./interfaces/http/filters/global-exception.filter";
+import { ProviderAuthGuard } from "./interfaces/http/guards/provider-auth.guard";
+import { CorrelationIdMiddleware } from "./interfaces/http/middleware/correlation-id.middleware";
 
 export interface AppModuleTestingOverrides {
   readonly transactionRunner: TransactionRunner;
@@ -80,25 +80,33 @@ export interface AppModuleTestingOverrides {
 }
 
 class NoopMessagePublisher implements MessagePublisher {
-  public async publish(_message: OutboxMessage): Promise<PublishMessageReceipt> {
-    return { externalMessageId: 'noop' };
+  public async publish(
+    _message: OutboxMessage,
+  ): Promise<PublishMessageReceipt> {
+    return { externalMessageId: "noop" };
   }
 }
 
 const USE_CASE_PROVIDERS: Provider[] = [
   {
     provide: CreateWalletUseCase,
-    inject: [DI_TOKENS.TRANSACTION_RUNNER, DI_TOKENS.CLOCK, DI_TOKENS.ID_GENERATOR],
+    inject: [
+      DI_TOKENS.TRANSACTION_RUNNER,
+      DI_TOKENS.CLOCK,
+      DI_TOKENS.ID_GENERATOR,
+    ],
     useFactory: (
       txRunner: TransactionRunner,
       clock: Clock,
       idGenerator: IdGenerator,
-    ): CreateWalletUseCase => new CreateWalletUseCase(txRunner, clock, idGenerator),
+    ): CreateWalletUseCase =>
+      new CreateWalletUseCase(txRunner, clock, idGenerator),
   },
   {
     provide: GetWalletUseCase,
     inject: [DI_TOKENS.TRANSACTION_RUNNER],
-    useFactory: (txRunner: TransactionRunner): GetWalletUseCase => new GetWalletUseCase(txRunner),
+    useFactory: (txRunner: TransactionRunner): GetWalletUseCase =>
+      new GetWalletUseCase(txRunner),
   },
   {
     provide: GetWalletLedgerUseCase,
@@ -141,7 +149,11 @@ const USE_CASE_PROVIDERS: Provider[] = [
   },
   {
     provide: ReprocessPendingReferenceUseCase,
-    inject: [DI_TOKENS.TRANSACTION_RUNNER, DI_TOKENS.CLOCK, DI_TOKENS.ID_GENERATOR],
+    inject: [
+      DI_TOKENS.TRANSACTION_RUNNER,
+      DI_TOKENS.CLOCK,
+      DI_TOKENS.ID_GENERATOR,
+    ],
     useFactory: (
       txRunner: TransactionRunner,
       clock: Clock,
@@ -151,7 +163,11 @@ const USE_CASE_PROVIDERS: Provider[] = [
   },
   {
     provide: PublishOutboxBatchUseCase,
-    inject: [DI_TOKENS.TRANSACTION_RUNNER, DI_TOKENS.MESSAGE_PUBLISHER, DI_TOKENS.CLOCK],
+    inject: [
+      DI_TOKENS.TRANSACTION_RUNNER,
+      DI_TOKENS.MESSAGE_PUBLISHER,
+      DI_TOKENS.CLOCK,
+    ],
     useFactory: (
       txRunner: TransactionRunner,
       messagePublisher: MessagePublisher,
@@ -176,7 +192,12 @@ const WORKER_PROVIDERS: Provider[] = [
 ];
 
 @Module({
-  controllers: [WalletsController, WageringController, HealthController, MetricsController],
+  controllers: [
+    WalletsController,
+    WageringController,
+    HealthController,
+    MetricsController,
+  ],
   providers: [
     {
       provide: DI_TOKENS.MESSAGING_CONFIG,
@@ -205,7 +226,7 @@ const WORKER_PROVIDERS: Provider[] = [
       useFactory: async (): Promise<MikroORM> => {
         return MikroORM.init({
           ...mikroOrmConfig,
-          debug: process.env.NODE_ENV === 'development',
+          debug: process.env.NODE_ENV === "development",
         });
       },
     },
@@ -240,12 +261,16 @@ const WORKER_PROVIDERS: Provider[] = [
     {
       provide: DI_TOKENS.SQS_CLIENT,
       inject: [DI_TOKENS.MESSAGING_CONFIG],
-      useFactory: (config: MessagingConfig): SQSClient => createSqsClient(config),
+      useFactory: (config: MessagingConfig): SQSClient =>
+        createSqsClient(config),
     },
     {
       provide: DI_TOKENS.MESSAGE_PUBLISHER,
       inject: [DI_TOKENS.SQS_CLIENT, DI_TOKENS.MESSAGING_CONFIG],
-      useFactory: (sqsClient: SQSClient, config: MessagingConfig): MessagePublisher =>
+      useFactory: (
+        sqsClient: SQSClient,
+        config: MessagingConfig,
+      ): MessagePublisher =>
         new SqsOutboxPublisherAdapter(sqsClient, {
           eventsQueueUrl: config.eventsQueueUrl,
           sendTimeoutMs: config.outboxPublishTimeoutMs,
@@ -254,7 +279,10 @@ const WORKER_PROVIDERS: Provider[] = [
     {
       provide: DI_TOKENS.READINESS_PROBE,
       inject: [DI_TOKENS.MIKRO_ORM, DI_TOKENS.MESSAGING_CONFIG],
-      useFactory: (orm: MikroORM, config: MessagingConfig): ReadinessProbeService => {
+      useFactory: (
+        orm: MikroORM,
+        config: MessagingConfig,
+      ): ReadinessProbeService => {
         return new ReadinessProbeService(orm, {
           region: config.awsRegion,
           endpointUrl: config.awsEndpointUrl,
@@ -291,12 +319,14 @@ export class AppModule implements NestModule, OnApplicationShutdown {
     private readonly pendingReferenceWorker: PendingReferenceWorker | null,
   ) {}
 
-  public static forTesting(overrides: AppModuleTestingOverrides): DynamicModule {
+  public static forTesting(
+    overrides: AppModuleTestingOverrides,
+  ): DynamicModule {
     const baseConfig = loadMessagingConfig({
-      HTTP_SERVER_ENABLED: 'true',
-      SQS_CONSUMER_ENABLED: 'false',
-      OUTBOX_PUBLISHER_ENABLED: 'false',
-      PENDING_REF_WORKER_ENABLED: 'false',
+      HTTP_SERVER_ENABLED: "true",
+      SQS_CONSUMER_ENABLED: "false",
+      OUTBOX_PUBLISHER_ENABLED: "false",
+      PENDING_REF_WORKER_ENABLED: "false",
     });
 
     const testingConfig: MessagingConfig = {
@@ -310,11 +340,19 @@ export class AppModule implements NestModule, OnApplicationShutdown {
 
     const defaultTestingOutboxLagReader: OutboxLagReader =
       overrides.outboxLagReader ??
-      (async () => overrides.transactionRunner.runInTransaction((repos) => repos.outbox.getLagMetrics(new Date())));
+      (async () =>
+        overrides.transactionRunner.runInTransaction((repos) =>
+          repos.outbox.getLagMetrics(new Date()),
+        ));
 
     return {
       module: AppModule,
-      controllers: [WalletsController, WageringController, HealthController, MetricsController],
+      controllers: [
+        WalletsController,
+        WageringController,
+        HealthController,
+        MetricsController,
+      ],
       providers: [
         {
           provide: DI_TOKENS.MESSAGING_CONFIG,
@@ -322,7 +360,9 @@ export class AppModule implements NestModule, OnApplicationShutdown {
         },
         {
           provide: DI_TOKENS.LOGGER,
-          useValue: new StructuredLoggerService(testingConfig, { minLevel: 'silent' }),
+          useValue: new StructuredLoggerService(testingConfig, {
+            minLevel: "silent",
+          }),
         },
         {
           provide: DI_TOKENS.OUTBOX_LAG_READER,
@@ -344,7 +384,8 @@ export class AppModule implements NestModule, OnApplicationShutdown {
         },
         {
           provide: DI_TOKENS.PROVIDER_IDENTITY_PORT,
-          useValue: overrides.providerIdentityPort ?? new NoopProviderIdentityAdapter(),
+          useValue:
+            overrides.providerIdentityPort ?? new NoopProviderIdentityAdapter(),
         },
         {
           provide: DI_TOKENS.MIKRO_ORM,
@@ -373,21 +414,23 @@ export class AppModule implements NestModule, OnApplicationShutdown {
   }
 
   public configure(consumer: MiddlewareConsumer): void {
-    consumer.apply(CorrelationIdMiddleware).forRoutes('{*path}');
+    consumer.apply(CorrelationIdMiddleware).forRoutes("{*path}");
   }
 
   public async onApplicationShutdown(): Promise<void> {
-    // Drena workers antes de fechar pool PostgreSQL e cliente SQS.
     await Promise.allSettled([
       this.sqsConsumerWorker?.stop() ?? Promise.resolve(),
       this.outboxPublisherWorker?.stop() ?? Promise.resolve(),
       this.pendingReferenceWorker?.stop() ?? Promise.resolve(),
     ]);
 
-    if (this.readinessProbe && typeof this.readinessProbe.destroy === 'function') {
+    if (
+      this.readinessProbe &&
+      typeof this.readinessProbe.destroy === "function"
+    ) {
       this.readinessProbe.destroy();
     }
-    if (this.sqsClient && typeof this.sqsClient.destroy === 'function') {
+    if (this.sqsClient && typeof this.sqsClient.destroy === "function") {
       this.sqsClient.destroy();
     }
     if (this.orm) {

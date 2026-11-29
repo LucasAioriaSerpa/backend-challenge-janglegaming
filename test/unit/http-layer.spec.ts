@@ -374,7 +374,6 @@ describe('HTTP Layer, Validation, Exception Filter, Guards & Cursor Pagination',
     };
     expect(wallet.balance).toEqual({ amount: '100.00', currency: 'BRL' });
 
-    // Duplicate wallet -> 409 Conflict
     const dupWalletRes = await fetch(`${baseUrl}/wallets`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -385,7 +384,6 @@ describe('HTTP Layer, Validation, Exception Filter, Guards & Cursor Pagination',
     });
     expect(dupWalletRes.status).toBe(409);
 
-    // Missing Idempotency-Key -> 400
     const missingHeaderRes = await fetch(`${baseUrl}/wagering/transactions`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -402,7 +400,6 @@ describe('HTTP Layer, Validation, Exception Filter, Guards & Cursor Pagination',
     });
     expect(missingHeaderRes.status).toBe(400);
 
-    // Kind OPENING forbidden via HTTP -> 400
     const openingRes = await fetch(`${baseUrl}/wagering/transactions`, {
       method: 'POST',
       headers: {
@@ -422,7 +419,6 @@ describe('HTTP Layer, Validation, Exception Filter, Guards & Cursor Pagination',
     });
     expect(openingRes.status).toBe(400);
 
-    // Invalid money amounts (number, >2 decimals, negative, scientific) -> 400
     for (const invalidAmount of [25, '25.123', '-5.00', '1e2', 'NaN', '']) {
       const invalidMoneyRes = await fetch(`${baseUrl}/wagering/transactions`, {
         method: 'POST',
@@ -444,7 +440,6 @@ describe('HTTP Layer, Validation, Exception Filter, Guards & Cursor Pagination',
       expect(invalidMoneyRes.status).toBe(400);
     }
 
-    // Valid BET -> 200 OK
     const betPayload = {
       providerId: 'prov-a',
       externalTransactionId: 'bet-http-1',
@@ -474,7 +469,6 @@ describe('HTTP Layer, Validation, Exception Filter, Guards & Cursor Pagination',
     expect(betJson.balance.amount).toBe('70.00');
     expect(betJson.idempotentReplay).toBe(false);
 
-    // Replay -> 200 OK with idempotentReplay: true
     const replayRes = await fetch(`${baseUrl}/wagering/transactions`, {
       method: 'POST',
       headers: {
@@ -487,7 +481,6 @@ describe('HTTP Layer, Validation, Exception Filter, Guards & Cursor Pagination',
     const replayJson = (await replayRes.json()) as { idempotentReplay: boolean };
     expect(replayJson.idempotentReplay).toBe(true);
 
-    // Divergent payload -> 409 Conflict
     const conflictRes = await fetch(`${baseUrl}/wagering/transactions`, {
       method: 'POST',
       headers: {
@@ -501,7 +494,6 @@ describe('HTTP Layer, Validation, Exception Filter, Guards & Cursor Pagination',
     });
     expect(conflictRes.status).toBe(409);
 
-    // Insufficient funds -> 422 Unprocessable Entity
     const insufficientRes = await fetch(`${baseUrl}/wagering/transactions`, {
       method: 'POST',
       headers: {
@@ -522,7 +514,6 @@ describe('HTTP Layer, Validation, Exception Filter, Guards & Cursor Pagination',
     expect(insufficientJson.status).toBe('REJECTED');
     expect(insufficientJson.failureCode).toBe(FailureCode.INSUFFICIENT_FUNDS);
 
-    // Out-of-order REFUND -> 202 Accepted
     const pendingRes = await fetch(`${baseUrl}/wagering/transactions`, {
       method: 'POST',
       headers: {
@@ -543,7 +534,6 @@ describe('HTTP Layer, Validation, Exception Filter, Guards & Cursor Pagination',
     });
     expect(pendingRes.status).toBe(202);
 
-    // Opaque cursor pagination on GET /wallets/:id/ledger?limit=1
     const page1Res = await fetch(`${baseUrl}/wallets/${wallet.id}/ledger?limit=1`);
     expect(page1Res.status).toBe(200);
     const page1 = (await page1Res.json()) as {
@@ -568,11 +558,9 @@ describe('HTTP Layer, Validation, Exception Filter, Guards & Cursor Pagination',
     expect(page2.entries[0]?.id).not.toBe(page1.entries[0]?.id);
     expect(page2.hasMore).toBe(false);
 
-    // Invalid opaque cursor -> 400 Bad Request
     const badCursorRes = await fetch(`${baseUrl}/wallets/${wallet.id}/ledger?cursor=not_valid_json`);
     expect(badCursorRes.status).toBe(400);
 
-    // Lookup by internal transactionId & provider external id
     const byIdRes = await fetch(`${baseUrl}/wagering/transactions/${betJson.transactionId}`);
     expect(byIdRes.status).toBe(200);
     const byExtRes = await fetch(
@@ -580,13 +568,11 @@ describe('HTTP Layer, Validation, Exception Filter, Guards & Cursor Pagination',
     );
     expect(byExtRes.status).toBe(200);
 
-    // Not found -> 404
     const notFoundRes = await fetch(
       `${baseUrl}/wallets/99999999-9999-4999-8999-999999999999`,
     );
     expect(notFoundRes.status).toBe(404);
 
-    // Reconciliation consistent -> 200
     const reconcileRes = await fetch(`${baseUrl}/wallets/${wallet.id}/reconciliation`, {
       method: 'POST',
     });
@@ -600,7 +586,6 @@ describe('HTTP Layer, Validation, Exception Filter, Guards & Cursor Pagination',
     expect(reconcileJson.difference.amount).toBe('0.00');
     expect(reconcileJson.checkedEntries).toBe(2);
 
-    // Simulate balance drift (corrupted stored balance) -> reconciliation signals divergence without fixing
     const stored = txRunner.wallets.get(wallet.id)!;
     txRunner.wallets.set(
       wallet.id,
@@ -631,7 +616,6 @@ describe('HTTP Layer, Validation, Exception Filter, Guards & Cursor Pagination',
     expect(driftJson.difference.amount).toBe('10.00');
     expect(txRunner.wallets.get(wallet.id)?.balance.amount).toBe('80.00');
 
-    // Transient infra failure -> 503 Service Unavailable
     txRunner.simulateTransientError = true;
     const transientRes = await fetch(`${baseUrl}/wallets/${wallet.id}`);
     expect(transientRes.status).toBe(503);
@@ -681,17 +665,14 @@ describe('HTTP Layer, Validation, Exception Filter, Guards & Cursor Pagination',
     const guardedUrl = await guardedApp.getUrl();
 
     try {
-      // Health routes stay open without Authorization
       const healthRes = await fetch(`${guardedUrl}/health/live`);
       expect(healthRes.status).toBe(200);
 
-      // Business route without token -> 401
       const unauthRes = await fetch(
         `${guardedUrl}/wallets/99999999-9999-4999-8999-999999999999`,
       );
       expect(unauthRes.status).toBe(401);
 
-      // Token for prov-authorized targeting prov-other -> 403
       const forbiddenRes = await fetch(
         `${guardedUrl}/providers/prov-other/wagering/transactions/ext-1`,
         {

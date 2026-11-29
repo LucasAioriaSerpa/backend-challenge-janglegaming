@@ -1,35 +1,30 @@
 import { Type, type EntityProperty, type Platform } from '@mikro-orm/core';
 import Decimal from 'decimal.js';
 
-/**
- * Mapeia colunas PostgreSQL numeric(19,2) estritamente como string de 2 casas decimais,
- * garantindo que valores monetários nunca passem por number/float/double.
- */
-export class NumericDecimalType extends Type<string, string> {
-  public override convertToDatabaseValue(value: string): string {
-    if (typeof value !== 'string') {
-      throw new Error(`NumericDecimalType expected string, received ${typeof value}`);
-    }
+function normalize(value: string, label: string): string {
+  if (typeof value !== 'string') {
+    throw new Error(`NumericDecimalType expected string ${label}, received ${typeof value}`);
+  }
+  const parsed = new Decimal(value);
+  if (!parsed.isFinite()) {
+    throw new Error(`NumericDecimalType received non-finite ${label} value: ${value}`);
+  }
+  return parsed.toFixed(2);
+}
 
-    const parsed = new Decimal(value);
-    if (!parsed.isFinite()) {
-      throw new Error(`NumericDecimalType received non-finite value: ${value}`);
+export class NumericDecimalType extends Type<string | null, string | null> {
+  public override convertToDatabaseValue(value: string | null | undefined): string | null {
+    if (value === null || value === undefined) {
+      return null;
     }
-
-    return parsed.toFixed(2);
+    return normalize(value, 'for database');
   }
 
-  public override convertToJSValue(value: string): string {
-    if (typeof value !== 'string') {
-      throw new Error(`NumericDecimalType expected string from DB, received ${typeof value}`);
+  public override convertToJSValue(value: string | null | undefined): string | null {
+    if (value === null || value === undefined) {
+      return null;
     }
-
-    const parsed = new Decimal(value);
-    if (!parsed.isFinite()) {
-      throw new Error(`NumericDecimalType received non-finite DB value: ${value}`);
-    }
-
-    return parsed.toFixed(2);
+    return normalize(value, 'from database');
   }
 
   public override getColumnType(_prop: EntityProperty, _platform: Platform): string {
@@ -40,7 +35,10 @@ export class NumericDecimalType extends Type<string, string> {
     return 'string';
   }
 
-  public override compareValues(a: string, b: string): boolean {
+  public override compareValues(a: string | null, b: string | null): boolean {
+    if (a === null || b === null) {
+      return a === b;
+    }
     return new Decimal(a).equals(new Decimal(b));
   }
 }

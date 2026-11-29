@@ -1,11 +1,11 @@
-import { Inject, Injectable, Optional } from '@nestjs/common';
-import { DI_TOKENS } from '../config/di-tokens';
-import type { MessagingConfig } from '../config/messaging.config';
-import { getLogContext } from './log-context';
+import { Inject, Injectable, Optional } from "@nestjs/common";
+import { DI_TOKENS } from "../config/di-tokens";
+import type { MessagingConfig } from "../config/messaging.config";
+import { getLogContext } from "./log-context";
 
-export type LogLevel = 'debug' | 'info' | 'warn' | 'error';
+export type LogLevel = "debug" | "info" | "warn" | "error";
 
-const LOG_LEVEL_PRIORITY: Record<LogLevel | 'silent', number> = {
+const LOG_LEVEL_PRIORITY: Record<LogLevel | "silent", number> = {
   debug: 10,
   info: 20,
   warn: 30,
@@ -13,30 +13,27 @@ const LOG_LEVEL_PRIORITY: Record<LogLevel | 'silent', number> = {
   silent: 100,
 };
 
-/**
- * Campos sensíveis ou financeiros completos que jamais devem vazar nos logs estruturados.
- */
 const REDACTED_KEYS = new Set<string>([
-  'amount',
-  'balance',
-  'initialbalance',
-  'storedbalance',
-  'calculatedbalance',
-  'difference',
-  'balancebefore',
-  'balanceafter',
-  'balanceaftersnapshot',
-  'money',
-  'payload',
-  'rawbody',
-  'body',
-  'authorization',
-  'password',
-  'secret',
-  'secretaccesskey',
-  'accesskeyid',
-  'token',
-  'credentials',
+  "amount",
+  "balance",
+  "initialbalance",
+  "storedbalance",
+  "calculatedbalance",
+  "difference",
+  "balancebefore",
+  "balanceafter",
+  "balanceaftersnapshot",
+  "money",
+  "payload",
+  "rawbody",
+  "body",
+  "authorization",
+  "password",
+  "secret",
+  "secretaccesskey",
+  "accesskeyid",
+  "token",
+  "credentials",
 ]);
 
 function sanitizeValue(value: unknown, depth = 0): unknown {
@@ -44,7 +41,11 @@ function sanitizeValue(value: unknown, depth = 0): unknown {
     return value;
   }
 
-  if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
+  if (
+    typeof value === "string" ||
+    typeof value === "number" ||
+    typeof value === "boolean"
+  ) {
     return value;
   }
 
@@ -53,14 +54,14 @@ function sanitizeValue(value: unknown, depth = 0): unknown {
   }
 
   if (depth >= 4) {
-    return '[TRUNCATED]';
+    return "[TRUNCATED]";
   }
 
   if (Array.isArray(value)) {
     return value.map((item) => sanitizeValue(item, depth + 1));
   }
 
-  if (typeof value === 'object') {
+  if (typeof value === "object") {
     const record = value as Record<string, unknown>;
     const sanitized: Record<string, unknown> = {};
     for (const [key, entry] of Object.entries(record)) {
@@ -68,7 +69,7 @@ function sanitizeValue(value: unknown, depth = 0): unknown {
         continue;
       }
       if (REDACTED_KEYS.has(key.toLowerCase())) {
-        sanitized[key] = '[REDACTED]';
+        sanitized[key] = "[REDACTED]";
       } else {
         sanitized[key] = sanitizeValue(entry, depth + 1);
       }
@@ -92,7 +93,7 @@ export function sanitizeLogFields(
       continue;
     }
     if (REDACTED_KEYS.has(key.toLowerCase())) {
-      sanitized[key] = '[REDACTED]';
+      sanitized[key] = "[REDACTED]";
     } else {
       sanitized[key] = sanitizeValue(value, 0);
     }
@@ -100,24 +101,30 @@ export function sanitizeLogFields(
   return sanitized;
 }
 
-function resolveConfiguredMinLevel(): LogLevel | 'silent' {
+function resolveConfiguredMinLevel(): LogLevel | "silent" {
   const raw = process.env.LOG_LEVEL?.trim().toLowerCase();
-  if (raw === 'debug' || raw === 'info' || raw === 'warn' || raw === 'error' || raw === 'silent') {
+  if (
+    raw === "debug" ||
+    raw === "info" ||
+    raw === "warn" ||
+    raw === "error" ||
+    raw === "silent"
+  ) {
     return raw;
   }
-  return 'info';
+  return "info";
 }
 
 export interface StructuredLoggerOptions {
   readonly instanceId?: string | undefined;
-  readonly minLevel?: LogLevel | 'silent' | undefined;
+  readonly minLevel?: LogLevel | "silent" | undefined;
   readonly sink?: ((level: LogLevel, serialized: string) => void) | undefined;
 }
 
 @Injectable()
 export class StructuredLoggerService {
   private readonly instanceId: string;
-  private readonly minLevel: LogLevel | 'silent';
+  private readonly minLevel: LogLevel | "silent";
   private readonly sink: (level: LogLevel, serialized: string) => void;
 
   public constructor(
@@ -130,14 +137,14 @@ export class StructuredLoggerService {
       options?.instanceId ??
       messagingConfig?.instanceId ??
       process.env.INSTANCE_ID?.trim() ??
-      'local-1';
+      "local-1";
     this.minLevel = options?.minLevel ?? resolveConfiguredMinLevel();
     this.sink =
       options?.sink ??
       ((level, serialized) => {
-        if (level === 'error') {
+        if (level === "error") {
           console.error(serialized);
-        } else if (level === 'warn') {
+        } else if (level === "warn") {
           console.warn(serialized);
         } else {
           console.log(serialized);
@@ -145,20 +152,26 @@ export class StructuredLoggerService {
       });
   }
 
-  public debug(event: string, fields?: Readonly<Record<string, unknown>>): void {
-    this.emit('debug', event, fields);
+  public debug(
+    event: string,
+    fields?: Readonly<Record<string, unknown>>,
+  ): void {
+    this.emit("debug", event, fields);
   }
 
   public info(event: string, fields?: Readonly<Record<string, unknown>>): void {
-    this.emit('info', event, fields);
+    this.emit("info", event, fields);
   }
 
   public warn(event: string, fields?: Readonly<Record<string, unknown>>): void {
-    this.emit('warn', event, fields);
+    this.emit("warn", event, fields);
   }
 
-  public error(event: string, fields?: Readonly<Record<string, unknown>>): void {
-    this.emit('error', event, fields);
+  public error(
+    event: string,
+    fields?: Readonly<Record<string, unknown>>,
+  ): void {
+    this.emit("error", event, fields);
   }
 
   public emit(
@@ -178,9 +191,13 @@ export class StructuredLoggerService {
       event,
       instanceId: ctx.instanceId ?? this.instanceId,
       ...(ctx.component !== undefined ? { component: ctx.component } : {}),
-      ...(ctx.correlationId !== undefined ? { correlationId: ctx.correlationId } : {}),
+      ...(ctx.correlationId !== undefined
+        ? { correlationId: ctx.correlationId }
+        : {}),
       ...(ctx.messageId !== undefined ? { messageId: ctx.messageId } : {}),
-      ...(ctx.transactionId !== undefined ? { transactionId: ctx.transactionId } : {}),
+      ...(ctx.transactionId !== undefined
+        ? { transactionId: ctx.transactionId }
+        : {}),
       ...(ctx.walletId !== undefined ? { walletId: ctx.walletId } : {}),
       ...(ctx.providerId !== undefined ? { providerId: ctx.providerId } : {}),
       ...safeFields,

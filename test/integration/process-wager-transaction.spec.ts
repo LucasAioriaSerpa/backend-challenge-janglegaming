@@ -149,7 +149,7 @@ describe('Etapa 4 Use Cases PostgreSQL Integration', () => {
 
       const summary = await repos.ledger.sumNetBalanceForWallet(wallet.id);
       expect(summary?.computedBalance).toBe('20.00');
-      expect(summary?.entryCount).toBe(2); // OPENING + 1 BET
+      expect(summary?.entryCount).toBe(2);
     });
   });
 
@@ -179,7 +179,6 @@ describe('Etapa 4 Use Cases PostgreSQL Integration', () => {
     });
     expect(betRes.outcome).toBe('processed');
 
-    // Altera o saldo com um WIN posterior (70.00 -> 120.00)
     const winExtId = `win-${randomUUID()}`;
     const winRes = await processTx.execute({
       providerId: 'prov-replay',
@@ -196,7 +195,6 @@ describe('Etapa 4 Use Cases PostgreSQL Integration', () => {
     });
     expect(winRes.outcome).toBe('processed');
 
-    // Replay do BET deve retornar 70.00 (snapshot original), não 120.00
     const replayRes = await processTx.execute({
       providerId: 'prov-replay',
       externalTransactionId: betExtId,
@@ -216,7 +214,6 @@ describe('Etapa 4 Use Cases PostgreSQL Integration', () => {
       expect(replayRes.balance).toEqual({ amount: '70.00', currency: 'BRL' });
     }
 
-    // Payload divergente na mesma chave -> conflict
     const conflictRes = await processTx.execute({
       providerId: 'prov-replay',
       externalTransactionId: betExtId,
@@ -248,7 +245,6 @@ describe('Etapa 4 Use Cases PostgreSQL Integration', () => {
     const betExtId = `bet-oo-${randomUUID()}`;
     const refund1ExtId = `refund-oo-1-${randomUUID()}`;
 
-    // 1) REFUND chega antes do BET
     const pendingRes = await processTx.execute({
       providerId: 'prov-oo',
       externalTransactionId: refund1ExtId,
@@ -264,7 +260,6 @@ describe('Etapa 4 Use Cases PostgreSQL Integration', () => {
     });
     expect(pendingRes.outcome).toBe('pendingReference');
 
-    // 2) BET chega depois (100 -> 60)
     clock.advanceMs(1_000);
     const betRes = await processTx.execute({
       providerId: 'prov-oo',
@@ -280,7 +275,6 @@ describe('Etapa 4 Use Cases PostgreSQL Integration', () => {
     });
     expect(betRes.outcome).toBe('processed');
 
-    // 3) Reprocessamento concorrente entre múltiplas instâncias resolve exatamente uma vez (60 -> 100)
     clock.advanceMs(6_000);
     const [worker1, worker2] = await Promise.all([reprocess.execute(), reprocess.execute()]);
     expect(worker1.processed + worker2.processed).toBe(1);
@@ -295,7 +289,6 @@ describe('Etapa 4 Use Cases PostgreSQL Integration', () => {
       }
     });
 
-    // 4) Segundo REFUND para o mesmo BET -> REJECTED (ALREADY_REVERSED)
     const refund2ExtId = `refund-dup-${randomUUID()}`;
     const dupRefundRes = await processTx.execute({
       providerId: 'prov-oo',
@@ -315,7 +308,6 @@ describe('Etapa 4 Use Cases PostgreSQL Integration', () => {
       expect(dupRefundRes.failureCode).toBe(FailureCode.ALREADY_REVERSED);
     }
 
-    // 5) ROLLBACK de WIN que deixaria saldo negativo -> REVERSAL_WOULD_OVERDRAW
     const winExtId = `win-big-${randomUUID()}`;
     await processTx.execute({
       providerId: 'prov-oo',
@@ -328,7 +320,7 @@ describe('Etapa 4 Use Cases PostgreSQL Integration', () => {
       kind: WagerKind.WIN,
       money: { amount: '50.00', currency: 'BRL' },
       correlationId: randomUUID(),
-    }); // saldo = 150.00
+    });
 
     const spendExtId = `bet-spend-${randomUUID()}`;
     await processTx.execute({
@@ -342,7 +334,7 @@ describe('Etapa 4 Use Cases PostgreSQL Integration', () => {
       kind: WagerKind.BET,
       money: { amount: '120.00', currency: 'BRL' },
       correlationId: randomUUID(),
-    }); // saldo = 30.00
+    });
 
     const rollbackWinExtId = `rb-win-${randomUUID()}`;
     const overdrawRes = await processTx.execute({
@@ -363,7 +355,6 @@ describe('Etapa 4 Use Cases PostgreSQL Integration', () => {
       expect(overdrawRes.failureCode).toBe(FailureCode.REVERSAL_WOULD_OVERDRAW);
     }
 
-    // 6) LOSS não altera version nem gera ledger nem WalletBalanceChanged
     const versionBeforeLoss = await txRunner.runInTransaction(
       async (repos) => (await repos.wallets.findById(wallet.id))?.version ?? 0,
     );
@@ -393,7 +384,6 @@ describe('Etapa 4 Use Cases PostgreSQL Integration', () => {
       expect(summary?.entryCount).toBe(ledgerCountBeforeLoss);
     });
 
-    // 7) Expiração por maxAttempts / TTL -> REJECTED (REFERENCE_NOT_FOUND)
     const missingRefTx = await processTx.execute({
       providerId: 'prov-oo',
       externalTransactionId: `rb-never-${randomUUID()}`,

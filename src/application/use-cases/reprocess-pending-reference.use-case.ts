@@ -48,7 +48,6 @@ export class ReprocessPendingReferenceUseCase {
           return 'skipped';
         }
 
-        // Ordem canônica de lock: wallet -> wager_transaction (evita deadlock com ProcessWagerTransaction)
         const wallet = await repos.wallets.findByIdForUpdate(preview.walletId);
         if (!wallet) {
           return 'skipped';

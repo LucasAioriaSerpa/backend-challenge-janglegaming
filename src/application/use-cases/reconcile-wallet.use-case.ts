@@ -8,7 +8,6 @@ export class ReconcileWalletUseCase {
 
   public async execute(command: ReconcileWalletCommand): Promise<WalletReconciliationDto> {
     return this.transactionRunner.runInTransaction(async (repos) => {
-      // Lock da wallet serializa o snapshot entre saldo materializado e soma do ledger
       const wallet = await repos.wallets.findByIdForUpdate(command.walletId);
       if (!wallet) {
         throw new ResourceNotFoundError('Wallet', command.walletId);

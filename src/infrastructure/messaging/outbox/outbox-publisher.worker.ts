@@ -162,7 +162,6 @@ export class OutboxPublisherWorker implements OnModuleInit, OnApplicationShutdow
         if (result.failed > 0) {
           await interruptibleSleep(Math.max(this.config.pollIntervalMs, 1_000), signal);
         } else if (result.claimed >= this.config.batchSize && result.published > 0) {
-          // Lote cheio publicado com sucesso: busca imediatamente o proximo lote sem esperar.
           continue;
         } else {
           await interruptibleSleep(this.config.pollIntervalMs, signal);

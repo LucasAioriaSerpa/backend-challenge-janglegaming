@@ -1,11 +1,16 @@
-import { Inject, Injectable, type NestMiddleware, Optional } from '@nestjs/common';
-import type { IdGenerator } from '../../../application/ports/id-generator.port';
-import type { ProviderIdentity } from '../../../application/ports/provider-identity.port';
-import { DI_TOKENS } from '../../../infrastructure/config/di-tokens';
-import type { MessagingConfig } from '../../../infrastructure/config/messaging.config';
-import { runWithLogContext } from '../../../infrastructure/observability/log-context';
-import type { MetricsService } from '../../../infrastructure/observability/metrics.service';
-import type { StructuredLoggerService } from '../../../infrastructure/observability/structured-logger.service';
+import {
+  Inject,
+  Injectable,
+  type NestMiddleware,
+  Optional,
+} from "@nestjs/common";
+import type { IdGenerator } from "../../../application/ports/id-generator.port";
+import type { ProviderIdentity } from "../../../application/ports/provider-identity.port";
+import { DI_TOKENS } from "../../../infrastructure/config/di-tokens";
+import type { MessagingConfig } from "../../../infrastructure/config/messaging.config";
+import { runWithLogContext } from "../../../infrastructure/observability/log-context";
+import type { MetricsService } from "../../../infrastructure/observability/metrics.service";
+import type { StructuredLoggerService } from "../../../infrastructure/observability/structured-logger.service";
 
 export interface HttpRequestWithContext {
   readonly headers: Record<string, string | string[] | undefined>;
@@ -24,7 +29,7 @@ export interface HttpResponseLike {
   setHeader(name: string, value: string): unknown;
   status(code: number): HttpResponseLike;
   json(body: unknown): unknown;
-  on?(event: 'finish', listener: () => void): unknown;
+  on?(event: "finish", listener: () => void): unknown;
 }
 
 const MAX_CORRELATION_ID_LENGTH = 128;
@@ -35,7 +40,7 @@ function extractHeaderValue(
 ): string | undefined {
   const raw = headers[name.toLowerCase()] ?? headers[name];
   const first = Array.isArray(raw) ? raw[0] : raw;
-  if (typeof first !== 'string') {
+  if (typeof first !== "string") {
     return undefined;
   }
   const trimmed = first.trim();
@@ -50,36 +55,38 @@ function normalizeHttpRoute(req: HttpRequestWithContext): string {
     return req.route.path;
   }
 
-  const rawPath = (req.originalUrl ?? req.url).split('?')[0] ?? '/';
+  const rawPath = (req.originalUrl ?? req.url).split("?")[0] ?? "/";
   if (/^\/wallets\/[^/]+\/ledger$/.test(rawPath)) {
-    return '/wallets/:walletId/ledger';
+    return "/wallets/:walletId/ledger";
   }
   if (/^\/wallets\/[^/]+\/reconciliation$/.test(rawPath)) {
-    return '/wallets/:walletId/reconciliation';
+    return "/wallets/:walletId/reconciliation";
   }
   if (/^\/wallets\/[^/]+$/.test(rawPath)) {
-    return '/wallets/:walletId';
+    return "/wallets/:walletId";
   }
   if (/^\/wagering\/transactions\/[^/]+$/.test(rawPath)) {
-    return '/wagering/transactions/:transactionId';
+    return "/wagering/transactions/:transactionId";
   }
   if (/^\/providers\/[^/]+\/wagering\/transactions\/[^/]+$/.test(rawPath)) {
-    return '/providers/:providerId/wagering/transactions/:externalTransactionId';
+    return "/providers/:providerId/wagering/transactions/:externalTransactionId";
   }
   return rawPath;
 }
 
-export function resolveRequestCorrelationId(req?: HttpRequestWithContext): string {
+export function resolveRequestCorrelationId(
+  req?: HttpRequestWithContext,
+): string {
   if (!req) {
-    return 'unknown';
+    return "unknown";
   }
   if (req.correlationId) {
     return req.correlationId;
   }
   return (
-    extractHeaderValue(req.headers, 'x-correlation-id') ??
-    extractHeaderValue(req.headers, 'x-request-id') ??
-    'unknown'
+    extractHeaderValue(req.headers, "x-correlation-id") ??
+    extractHeaderValue(req.headers, "x-request-id") ??
+    "unknown"
   );
 }
 
@@ -99,35 +106,45 @@ export class CorrelationIdMiddleware implements NestMiddleware {
     private readonly logger?: StructuredLoggerService,
   ) {}
 
-  public use(req: HttpRequestWithContext, res: HttpResponseLike, next: () => void): void {
+  public use(
+    req: HttpRequestWithContext,
+    res: HttpResponseLike,
+    next: () => void,
+  ): void {
     const incoming =
-      extractHeaderValue(req.headers, 'x-correlation-id') ??
-      extractHeaderValue(req.headers, 'x-request-id');
+      extractHeaderValue(req.headers, "x-correlation-id") ??
+      extractHeaderValue(req.headers, "x-request-id");
 
     const correlationId = incoming ?? this.idGenerator.nextId();
     req.correlationId = correlationId;
-    res.setHeader('X-Correlation-Id', correlationId);
+    res.setHeader("X-Correlation-Id", correlationId);
 
     const startedAtMs = performance.now();
-    const instanceId = this.messagingConfig?.instanceId ?? process.env.INSTANCE_ID ?? 'local-1';
+    const instanceId =
+      this.messagingConfig?.instanceId ?? process.env.INSTANCE_ID ?? "local-1";
 
     runWithLogContext(
       {
         correlationId,
         instanceId,
-        component: 'http',
+        component: "http",
       },
       () => {
-        if (typeof res.on === 'function') {
-          res.on('finish', () => {
+        if (typeof res.on === "function") {
+          res.on("finish", () => {
             const durationMs = performance.now() - startedAtMs;
             const statusCode = res.statusCode ?? 200;
             const route = normalizeHttpRoute(req);
 
-            this.metrics?.recordHttpRequest(req.method, route, statusCode, durationMs);
+            this.metrics?.recordHttpRequest(
+              req.method,
+              route,
+              statusCode,
+              durationMs,
+            );
 
-            if (route !== '/health/live' && route !== '/metrics') {
-              this.logger?.info('http.request.completed', {
+            if (route !== "/health/live" && route !== "/metrics") {
+              this.logger?.info("http.request.completed", {
                 method: req.method,
                 route,
                 statusCode,

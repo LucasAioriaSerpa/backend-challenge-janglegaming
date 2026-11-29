@@ -1,5 +1,5 @@
-import type { IntegrationEvent } from '../events/integration-event';
-import { InvalidOutboxMessageError } from '../shared/domain-error';
+import type { IntegrationEvent } from "../events/integration-event";
+import { InvalidOutboxMessageError } from "../shared/domain-error";
 
 export interface EnqueueOutboxMessageProps {
   readonly id?: string | undefined;
@@ -39,7 +39,9 @@ export class OutboxMessage {
     this._occurredAt = new Date(props.occurredAt.getTime());
     this._attempts = props.attempts;
     this._nextAttemptAt = new Date(props.nextAttemptAt.getTime());
-    this._publishedAt = props.publishedAt ? new Date(props.publishedAt.getTime()) : null;
+    this._publishedAt = props.publishedAt
+      ? new Date(props.publishedAt.getTime())
+      : null;
   }
 
   public static enqueue(props: EnqueueOutboxMessageProps): OutboxMessage {
@@ -48,7 +50,7 @@ export class OutboxMessage {
 
     if (!id || !props.event.aggregateId || !props.event.eventType) {
       throw new InvalidOutboxMessageError(
-        'OutboxMessage requires id, aggregateId, and eventType',
+        "OutboxMessage requires id, aggregateId, and eventType",
       );
     }
 
@@ -115,10 +117,6 @@ export class OutboxMessage {
     this._publishedAt = new Date(now.getTime());
   }
 
-  /**
-   * Backoff exponencial com equal jitter para evitar thundering herd entre publishers concorrentes:
-   * delay = (cap / 2) + random() * (cap / 2), onde cap = min(MAX_RETRY_DELAY_MS, BASE * 2^attempts)
-   */
   public scheduleRetry(now: Date, randomFn: () => number = Math.random): void {
     if (!this.isPending()) {
       throw new InvalidOutboxMessageError(
@@ -127,9 +125,14 @@ export class OutboxMessage {
     }
 
     const exponent = Math.min(this._attempts, 16);
-    const exponentialCap = Math.min(MAX_RETRY_DELAY_MS, BASE_RETRY_DELAY_MS * 2 ** exponent);
+    const exponentialCap = Math.min(
+      MAX_RETRY_DELAY_MS,
+      BASE_RETRY_DELAY_MS * 2 ** exponent,
+    );
     const clampedRandom = Math.max(0, Math.min(1, randomFn()));
-    const delayMs = Math.floor(exponentialCap / 2 + clampedRandom * (exponentialCap / 2));
+    const delayMs = Math.floor(
+      exponentialCap / 2 + clampedRandom * (exponentialCap / 2),
+    );
 
     this._attempts += 1;
     this._nextAttemptAt = new Date(now.getTime() + delayMs);
