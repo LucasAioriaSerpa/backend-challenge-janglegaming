@@ -106,13 +106,24 @@ const USE_CASE_PROVIDERS: Provider[] = [
   },
   {
     provide: ProcessWagerTransactionUseCase,
-    inject: [DI_TOKENS.TRANSACTION_RUNNER, DI_TOKENS.CLOCK, DI_TOKENS.ID_GENERATOR],
+    inject: [
+      DI_TOKENS.TRANSACTION_RUNNER,
+      DI_TOKENS.CLOCK,
+      DI_TOKENS.ID_GENERATOR,
+      DI_TOKENS.MESSAGING_CONFIG,
+    ],
     useFactory: (
       txRunner: TransactionRunner,
       clock: Clock,
       idGenerator: IdGenerator,
+      config: MessagingConfig,
     ): ProcessWagerTransactionUseCase =>
-      new ProcessWagerTransactionUseCase(txRunner, clock, idGenerator),
+      new ProcessWagerTransactionUseCase(
+        txRunner,
+        clock,
+        idGenerator,
+        config.pendingRefBaseDelayMs,
+      ),
   },
   {
     provide: GetWagerTransactionUseCase,

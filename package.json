@@ -10,6 +10,7 @@
     "build": "tsc --noEmit",
     "lint": "tsc --noEmit",
     "test": "bun test",
+    "test:concurrency": "bun test test/integration/concurrency-and-failure.spec.ts",
     "migration:up": "bun run src/infrastructure/persistence/mikroorm/migrate.ts up",
     "migration:down": "bun run src/infrastructure/persistence/mikroorm/migrate.ts down",
     "migration:pending": "bun run src/infrastructure/persistence/mikroorm/migrate.ts pending",

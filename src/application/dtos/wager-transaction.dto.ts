@@ -70,6 +70,7 @@ export interface ReprocessPendingReferenceCommand {
   readonly maxAttempts?: number | undefined;
   readonly ttlHours?: number | undefined;
   readonly batchSize?: number | undefined;
+  readonly baseDelayMs?: number | undefined;
   readonly correlationId?: string | undefined;
 }
 

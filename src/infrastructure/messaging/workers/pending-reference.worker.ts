@@ -20,6 +20,7 @@ export interface PendingReferenceWorkerConfig {
   readonly pollIntervalMs: number;
   readonly maxAttempts: number;
   readonly ttlHours: number;
+  readonly baseDelayMs?: number | undefined;
   readonly shutdownGracePeriodMs: number;
 }
 
@@ -45,6 +46,7 @@ export class PendingReferenceWorker implements OnModuleInit, OnApplicationShutdo
         pollIntervalMs: messagingConfig.pendingRefPollIntervalMs,
         maxAttempts: messagingConfig.pendingRefMaxAttempts,
         ttlHours: messagingConfig.pendingRefTtlHours,
+        baseDelayMs: messagingConfig.pendingRefBaseDelayMs,
         shutdownGracePeriodMs: messagingConfig.shutdownGracePeriodMs,
       };
     } else {
@@ -127,6 +129,9 @@ export class PendingReferenceWorker implements OnModuleInit, OnApplicationShutdo
         batchSize: this.config.batchSize,
         maxAttempts: this.config.maxAttempts,
         ttlHours: this.config.ttlHours,
+        ...(this.config.baseDelayMs !== undefined
+          ? { baseDelayMs: this.config.baseDelayMs }
+          : {}),
       })
       .finally(() => {
         if (this.inFlightTick === tick) {

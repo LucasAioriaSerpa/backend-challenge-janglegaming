@@ -33,6 +33,7 @@ export class ProcessWagerTransactionUseCase {
     private readonly transactionRunner: TransactionRunner,
     private readonly clock: Clock,
     private readonly idGenerator: IdGenerator,
+    private readonly pendingRefBaseDelayMs?: number | undefined,
   ) {}
 
   public async execute(
@@ -155,6 +156,7 @@ export class ProcessWagerTransactionUseCase {
             correlationId: command.correlationId,
             causationId: command.causationId ?? candidateTx.id,
             mode: 'initial',
+            baseDelayMs: this.pendingRefBaseDelayMs,
           });
 
           if (inboxMessage !== null) {

@@ -26,6 +26,7 @@ export interface MessagingConfig {
   readonly pendingRefPollIntervalMs: number;
   readonly pendingRefMaxAttempts: number;
   readonly pendingRefTtlHours: number;
+  readonly pendingRefBaseDelayMs: number;
 }
 
 function parseBooleanEnv(raw: string | undefined, defaultValue: boolean, name: string): boolean {
@@ -161,6 +162,13 @@ export function loadMessagingConfig(
       1,
       720,
       'PENDING_REF_TTL_HOURS',
+    ),
+    pendingRefBaseDelayMs: parseIntEnv(
+      env.PENDING_REF_BASE_DELAY_MS,
+      5_000,
+      10,
+      60_000,
+      'PENDING_REF_BASE_DELAY_MS',
     ),
   };
 }

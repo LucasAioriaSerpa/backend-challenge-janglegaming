@@ -27,6 +27,7 @@ export class ReprocessPendingReferenceUseCase {
     const batchSize = command.batchSize ?? DEFAULT_BATCH_SIZE;
     const maxAttempts = command.maxAttempts ?? DEFAULT_PENDING_REFERENCE_MAX_ATTEMPTS;
     const ttlHours = command.ttlHours ?? DEFAULT_PENDING_REFERENCE_TTL_HOURS;
+    const baseDelayMs = command.baseDelayMs;
     const scanNow = this.clock.now();
 
     const candidateIds = await this.transactionRunner.runInTransaction(async (repos) => {
@@ -74,6 +75,7 @@ export class ReprocessPendingReferenceUseCase {
           mode: 'retry',
           maxAttempts,
           ttlHours,
+          baseDelayMs,
         });
 
         if (result.outcome === 'pendingReference') {

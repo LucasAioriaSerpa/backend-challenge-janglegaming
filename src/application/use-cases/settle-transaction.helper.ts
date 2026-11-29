@@ -20,11 +20,15 @@ export const DEFAULT_PENDING_REFERENCE_TTL_HOURS = 24;
 const PENDING_REFERENCE_BASE_DELAY_MS = 5_000;
 const PENDING_REFERENCE_MAX_DELAY_MS = 3_600_000;
 
-export function computeNextPendingReferenceAttemptAt(now: Date, attemptNumber: number): Date {
+export function computeNextPendingReferenceAttemptAt(
+  now: Date,
+  attemptNumber: number,
+  baseDelayMs: number = PENDING_REFERENCE_BASE_DELAY_MS,
+): Date {
   const exponent = Math.max(0, Math.min(attemptNumber, 16));
   const delayMs = Math.min(
     PENDING_REFERENCE_MAX_DELAY_MS,
-    PENDING_REFERENCE_BASE_DELAY_MS * 2 ** exponent,
+    baseDelayMs * 2 ** exponent,
   );
   return new Date(now.getTime() + delayMs);
 }
@@ -50,6 +54,7 @@ export interface SettleTransactionParams {
   readonly mode: 'initial' | 'retry';
   readonly maxAttempts?: number | undefined;
   readonly ttlHours?: number | undefined;
+  readonly baseDelayMs?: number | undefined;
 }
 
 async function rejectWithEvent(params: {
@@ -112,6 +117,7 @@ export async function settleTransactionAgainstWallet(
   const { repos, idGenerator, wallet, transaction, now, correlationId, causationId, mode } = params;
   const maxAttempts = params.maxAttempts ?? DEFAULT_PENDING_REFERENCE_MAX_ATTEMPTS;
   const ttlHours = params.ttlHours ?? DEFAULT_PENDING_REFERENCE_TTL_HOURS;
+  const baseDelayMs = params.baseDelayMs ?? PENDING_REFERENCE_BASE_DELAY_MS;
   const ttlMs = ttlHours * 60 * 60 * 1_000;
 
   if (wallet.playerId !== transaction.playerId) {
@@ -180,7 +186,7 @@ export async function settleTransactionAgainstWallet(
 
     if (candidateRef === null || !candidateRef.isTerminal()) {
       if (mode === 'initial') {
-        const nextAttemptAt = computeNextPendingReferenceAttemptAt(now, 0);
+        const nextAttemptAt = computeNextPendingReferenceAttemptAt(now, 0, baseDelayMs);
         const expiresAt = new Date(now.getTime() + ttlMs);
 
         transaction.markPendingReference({
@@ -226,7 +232,11 @@ export async function settleTransactionAgainstWallet(
       }
 
       const nextAttemptNumber = transaction.attempts + 1;
-      const computedNext = computeNextPendingReferenceAttemptAt(now, nextAttemptNumber);
+      const computedNext = computeNextPendingReferenceAttemptAt(
+        now,
+        nextAttemptNumber,
+        baseDelayMs,
+      );
       const cappedNext =
         transaction.expiresAt !== null && computedNext.getTime() > transaction.expiresAt.getTime()
           ? transaction.expiresAt
