@@ -548,6 +548,7 @@ export function registerMessagingFailureScenarios(
 
     const restartEnv = {
       SQS_WAIT_TIME_SECONDS: "1",
+      SQS_VISIBILITY_TIMEOUT_SECONDS: "3",
       OUTBOX_POLL_INTERVAL_MS: "50",
       PENDING_REF_POLL_INTERVAL_MS: "100",
       PENDING_REF_BASE_DELAY_MS: "100",
