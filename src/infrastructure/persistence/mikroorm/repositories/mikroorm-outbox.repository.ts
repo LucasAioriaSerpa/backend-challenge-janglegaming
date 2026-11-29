@@ -22,9 +22,24 @@ export class MikroOrmOutboxRepository implements OutboxRepository {
     }
   }
 
-  public async claimPendingBatch(now: Date, limit: number): Promise<OutboxMessage[]> {
-    const rows = await this.em.execute<OutboxMessageOrmRecord[]>(
+  public async claimPendingBatch(
+    now: Date,
+    limit: number,
+    maxAttempts?: number,
+  ): Promise<OutboxMessage[]> {
+    const sql =
+      maxAttempts !== undefined
+        ? `
+      SELECT id, aggregate_id, event_type, payload, occurred_at, attempts, next_attempt_at, published_at
+      FROM outbox_messages
+      WHERE published_at IS NULL
+        AND next_attempt_at <= ?
+        AND attempts < ?
+      ORDER BY next_attempt_at ASC, occurred_at ASC, id ASC
+      FOR UPDATE SKIP LOCKED
+      LIMIT ?
       `
+        : `
       SELECT id, aggregate_id, event_type, payload, occurred_at, attempts, next_attempt_at, published_at
       FROM outbox_messages
       WHERE published_at IS NULL
@@ -32,9 +47,10 @@ export class MikroOrmOutboxRepository implements OutboxRepository {
       ORDER BY next_attempt_at ASC, occurred_at ASC, id ASC
       FOR UPDATE SKIP LOCKED
       LIMIT ?
-      `,
-      [now, limit],
-    );
+      `;
+
+    const params = maxAttempts !== undefined ? [now, maxAttempts, limit] : [now, limit];
+    const rows = await this.em.execute<OutboxMessageOrmRecord[]>(sql, params);
 
     return rows.map((row) => OutboxMessageMapper.toDomain(row));
   }

@@ -24,6 +24,10 @@ awslocal sqs create-queue \
   --queue-name wager-transactions.fifo \
   --attributes file:///tmp/wager-queue-attrs.json
 
+awslocal sqs create-queue \
+  --queue-name wager-events.fifo \
+  --attributes '{"FifoQueue":"true","ContentBasedDeduplication":"false"}'
+
 rm -f /tmp/wager-queue-attrs.json
 
 echo "[localstack-init] Queues created successfully:"

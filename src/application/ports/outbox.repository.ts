@@ -7,7 +7,7 @@ export interface OutboxLagMetrics {
 
 export interface OutboxRepository {
   enqueue(messages: readonly OutboxMessage[]): Promise<void>;
-  claimPendingBatch(now: Date, limit: number): Promise<OutboxMessage[]>;
+  claimPendingBatch(now: Date, limit: number, maxAttempts?: number): Promise<OutboxMessage[]>;
   markPublished(id: string, publishedAt: Date): Promise<void>;
   scheduleRetry(message: OutboxMessage): Promise<void>;
   getLagMetrics(now: Date): Promise<OutboxLagMetrics>;
