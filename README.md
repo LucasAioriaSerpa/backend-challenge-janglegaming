@@ -31,6 +31,7 @@ Serviço financeiro distribuído para processamento de transações de apostas d
 - **Métricas:** `prom-client` (`/metrics`)
 
 Pré-requisitos para execução completa:
+
 - **Docker** e **Docker Compose** (para PostgreSQL, LocalStack e cluster `app1..app3`)
 - **Bun 1.x** (para execução local fora de containers, unit tests, typecheck e scripts)
 - **`psql`** (opcional, para rodar `bun run db:verify-constraints` diretamente no host)
@@ -137,20 +138,21 @@ DATABASE_URL="postgresql://wagering:wagering_secret@localhost:5432/wagering" \
 
 Todas as requisições HTTP recebem/propagam `X-Correlation-Id`. Valores monetários usam `{ "amount": "25.00", "currency": "BRL" }` com string decimal de exatamente 2 casas.
 
-| Método | Rota | Auth | Descrição |
-| ------ | ---- | ---- | --------- |
-| `POST` | `/wallets` | Guard (no-op por padrão) | Abre wallet e, se `initialBalance > 0`, cria transação `OPENING` + lançamento `CREDIT` + eventos outbox na mesma tx SQL (`201`, `409` se duplicada) |
-| `GET` | `/wallets/:walletId` | Guard | Consulta estado atual da wallet (`200`, `404`) |
-| `GET` | `/wallets/:walletId/ledger?cursor=...&limit=50` | Guard | Histórico paginado por cursor opaco base64url estável `(createdAt, id)` (`200`, `400` se cursor inválido) |
-| `POST` | `/wallets/:walletId/reconciliation` | Guard | Compara saldo materializado com soma reconstruída do ledger sob lock; **não** corrige divergências silenciosamente |
-| `POST` | `/wagering/transactions` | Guard | Processa `BET`, `WIN`, `LOSS`, `REFUND`, `ROLLBACK` com header obrigatório `Idempotency-Key` (`OPENING` é rejeitado com `400`) |
-| `GET` | `/wagering/transactions/:transactionId` | Guard | Consulta transação por UUID interno |
-| `GET` | `/providers/:providerId/wagering/transactions/:externalTransactionId` | Guard | Consulta transação por chave externa do provedor |
-| `GET` | `/health/live` | Aberto (`@Public()`) | Liveness do processo (`200`) |
-| `GET` | `/health/ready` | Aberto (`@Public()`) | Readiness de PostgreSQL e SQS (`200` ou `503`) |
-| `GET` | `/metrics` | Aberto (`@Public()`) | Exposição Prometheus (`text/plain; version=0.0.4`) |
+| Método | Rota                                                                  | Auth                     | Descrição                                                                                                                                           |
+| ------ | --------------------------------------------------------------------- | ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST` | `/wallets`                                                            | Guard (no-op por padrão) | Abre wallet e, se `initialBalance > 0`, cria transação `OPENING` + lançamento `CREDIT` + eventos outbox na mesma tx SQL (`201`, `409` se duplicada) |
+| `GET`  | `/wallets/:walletId`                                                  | Guard                    | Consulta estado atual da wallet (`200`, `404`)                                                                                                      |
+| `GET`  | `/wallets/:walletId/ledger?cursor=...&limit=50`                       | Guard                    | Histórico paginado por cursor opaco base64url estável `(createdAt, id)` (`200`, `400` se cursor inválido)                                           |
+| `POST` | `/wallets/:walletId/reconciliation`                                   | Guard                    | Compara saldo materializado com soma reconstruída do ledger sob lock; **não** corrige divergências silenciosamente                                  |
+| `POST` | `/wagering/transactions`                                              | Guard                    | Processa `BET`, `WIN`, `LOSS`, `REFUND`, `ROLLBACK` com header obrigatório `Idempotency-Key` (`OPENING` é rejeitado com `400`)                      |
+| `GET`  | `/wagering/transactions/:transactionId`                               | Guard                    | Consulta transação por UUID interno                                                                                                                 |
+| `GET`  | `/providers/:providerId/wagering/transactions/:externalTransactionId` | Guard                    | Consulta transação por chave externa do provedor                                                                                                    |
+| `GET`  | `/health/live`                                                        | Aberto (`@Public()`)     | Liveness do processo (`200`)                                                                                                                        |
+| `GET`  | `/health/ready`                                                       | Aberto (`@Public()`)     | Readiness de PostgreSQL e SQS (`200` ou `503`)                                                                                                      |
+| `GET`  | `/metrics`                                                            | Aberto (`@Public()`)     | Exposição Prometheus (`text/plain; version=0.0.4`)                                                                                                  |
 
 Mapeamento HTTP em `POST /wagering/transactions`:
+
 - `200 OK`: `PROCESSED` (inclui `LOSS` sem efeito no saldo e replays idempotentes de transações já `PROCESSED`)
 - `202 Accepted`: `PENDING_REFERENCE` (transação persistida para reprocessamento assíncrono quando referência ainda não existe)
 - `400 Bad Request`: payload inválido, `Idempotency-Key` ausente, `Money` inválido (ex.: `number`, notação científica, >2 casas), `kind=OPENING`
@@ -163,6 +165,7 @@ Mapeamento HTTP em `POST /wagering/transactions`:
 ## Mensageria SQS & Filas
 
 Provisionadas automaticamente em `localstack/init-sqs.sh`:
+
 - `wager-transactions.fifo`: fila de entrada (`ContentBasedDeduplication=false`, `VisibilityTimeout=30`, `ReceiveMessageWaitTimeSeconds=20`, redrive `maxReceiveCount=5`)
 - `wager-transactions-dlq.fifo`: Dead Letter Queue para mensagens malformadas, conflitos de idempotência ou falhas transitórias após `maxReceiveCount`
 - `wager-events.fifo`: fila de saída dos eventos de integração publicados pelo `OutboxPublisherWorker` (`WagerTransactionProcessed`, `WagerTransactionRejected`, `WalletBalanceChanged`, `WagerTransactionPendingReference`)
@@ -211,6 +214,7 @@ LOAD_TARGET_URLS="http://localhost:3001,http://localhost:3002,http://localhost:3
 ```
 
 Parâmetros suportados por `bun run test:load` (`scripts/load-test.ts`):
+
 - `LOAD_TARGET_URL` (default `http://127.0.0.1:3000`) ou `LOAD_TARGET_URLS` (lista separada por vírgula para round-robin entre `app1..app3`)
 - `LOAD_WALLETS` (default `20`), `LOAD_CONCURRENCY` (default `24`), `LOAD_DURATION_SECONDS` (default `10`)
 - `LOAD_HOT_CONCURRENCY` (default `16`), `LOAD_HOT_DURATION_SECONDS` (default `5`), `LOAD_DUPLICATE_RATE` (default `0.15`)
@@ -225,5 +229,5 @@ Consulte `.env.example` para a lista completa de variáveis de banco (`DATABASE_
 
 ## Documentação Complementar
 
-- [`ARCHITECTURE.md`](./ARCHITECTURE.md): documentação arquitetural completa no template **arc42** (objetivos, restrições, contexto, blocos, fluxos em execução, decisões/ADRs, qualidade, riscos e metodologia de benchmark).
+- [`ARCHITECTURE.md`](./doc/ARCHITECTURE.md): documentação arquitetural completa no template **arc42** (objetivos, restrições, contexto, blocos, fluxos em execução, decisões/ADRs, qualidade, riscos e metodologia de benchmark).
 - [`doc/INFRASTRUCTURE.md`](./doc/INFRASTRUCTURE.md): topologia Docker Compose (`app1..app3`), imagem Bun, configuração PostgreSQL/migrations/constraints, filas SQS FIFO (LocalStack), variáveis de ambiente e runbooks operacionais.
