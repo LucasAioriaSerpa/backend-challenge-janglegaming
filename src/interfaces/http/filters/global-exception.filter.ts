@@ -4,6 +4,8 @@ import {
   type ExceptionFilter,
   HttpException,
   HttpStatus,
+  Inject,
+  Optional,
 } from '@nestjs/common';
 import {
   DuplicateWalletError,
@@ -21,6 +23,8 @@ import {
   InvalidWalletOperationError,
 } from '../../../domain/shared/domain-error';
 import type { FailureCode } from '../../../domain/shared/failure-code';
+import { DI_TOKENS } from '../../../infrastructure/config/di-tokens';
+import type { StructuredLoggerService } from '../../../infrastructure/observability/structured-logger.service';
 import {
   type HttpRequestWithContext,
   type HttpResponseLike,
@@ -39,6 +43,12 @@ export interface HttpErrorResponse {
 
 @Catch()
 export class GlobalExceptionFilter implements ExceptionFilter {
+  public constructor(
+    @Optional()
+    @Inject(DI_TOKENS.LOGGER)
+    private readonly logger?: StructuredLoggerService,
+  ) {}
+
   public catch(exception: unknown, host: ArgumentsHost): void {
     const http = host.switchToHttp();
     const request = http.getRequest<HttpRequestWithContext>();
@@ -51,18 +61,28 @@ export class GlobalExceptionFilter implements ExceptionFilter {
     const mapped = this.mapException(exception);
 
     if (mapped.status >= 500) {
-      console.error(
-        JSON.stringify({
-          level: 'error',
-          event: 'http.unhandled_exception',
+      if (this.logger) {
+        this.logger.error('http.unhandled_exception', {
           correlationId,
           path,
           status: mapped.status,
           code: mapped.code,
           errorMessage: exception instanceof Error ? exception.message : String(exception),
-          timestamp,
-        }),
-      );
+        });
+      } else {
+        console.error(
+          JSON.stringify({
+            level: 'error',
+            event: 'http.unhandled_exception',
+            correlationId,
+            path,
+            status: mapped.status,
+            code: mapped.code,
+            errorMessage: exception instanceof Error ? exception.message : String(exception),
+            timestamp,
+          }),
+        );
+      }
     }
 
     const body: HttpErrorResponse = {

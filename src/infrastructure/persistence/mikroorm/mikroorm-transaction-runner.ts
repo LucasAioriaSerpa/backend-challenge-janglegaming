@@ -4,7 +4,9 @@ import type {
   TransactionalRepositories,
   TransactionRunner,
 } from '../../../application/ports/transaction-runner.port';
-import { isTransientPgError } from './pg-error';
+import type { MetricsService } from '../../observability/metrics.service';
+import type { StructuredLoggerService } from '../../observability/structured-logger.service';
+import { extractLockConflictSqlState, isTransientPgError } from './pg-error';
 import { MikroOrmInboxRepository } from './repositories/mikroorm-inbox.repository';
 import { MikroOrmLedgerRepository } from './repositories/mikroorm-ledger.repository';
 import { MikroOrmOutboxRepository } from './repositories/mikroorm-outbox.repository';
@@ -12,7 +14,11 @@ import { MikroOrmWagerTransactionRepository } from './repositories/mikroorm-wage
 import { MikroOrmWalletRepository } from './repositories/mikroorm-wallet.repository';
 
 export class MikroOrmTransactionRunner implements TransactionRunner {
-  public constructor(private readonly orm: MikroORM) {}
+  public constructor(
+    private readonly orm: MikroORM,
+    private readonly metrics?: MetricsService | null,
+    private readonly logger?: StructuredLoggerService | null,
+  ) {}
 
   public async runInTransaction<T>(
     work: (repos: TransactionalRepositories) => Promise<T>,
@@ -30,6 +36,15 @@ export class MikroOrmTransactionRunner implements TransactionRunner {
         return work(repos);
       });
     } catch (error: unknown) {
+      const lockSqlState = extractLockConflictSqlState(error);
+      if (lockSqlState !== null) {
+        this.metrics?.recordLockConflict(lockSqlState);
+        this.logger?.warn('db.lock_conflict', {
+          sqlState: lockSqlState,
+          errorName: error instanceof Error ? error.name : 'PgError',
+        });
+      }
+
       if (isTransientPgError(error)) {
         const message =
           error instanceof Error ? error.message : 'Transient PostgreSQL error';

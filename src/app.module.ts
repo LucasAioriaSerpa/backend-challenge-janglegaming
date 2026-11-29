@@ -49,8 +49,15 @@ import {
   SqsWagerConsumerWorker,
 } from './infrastructure/messaging/sqs/sqs-wager-consumer.worker';
 import { PendingReferenceWorker } from './infrastructure/messaging/workers/pending-reference.worker';
+import {
+  MetricsService,
+  type OutboxLagReader,
+} from './infrastructure/observability/metrics.service';
+import { StructuredLoggerService } from './infrastructure/observability/structured-logger.service';
 import { MikroOrmTransactionRunner } from './infrastructure/persistence/mikroorm/mikroorm-transaction-runner';
+import { MikroOrmOutboxRepository } from './infrastructure/persistence/mikroorm/repositories/mikroorm-outbox.repository';
 import { HealthController } from './interfaces/http/controllers/health.controller';
+import { MetricsController } from './interfaces/http/controllers/metrics.controller';
 import { WageringController } from './interfaces/http/controllers/wagering.controller';
 import { WalletsController } from './interfaces/http/controllers/wallets.controller';
 import { GlobalExceptionFilter } from './interfaces/http/filters/global-exception.filter';
@@ -69,6 +76,7 @@ export interface AppModuleTestingOverrides {
   readonly messagePublisher?: MessagePublisher | undefined;
   readonly sqsClient?: SqsTransport | undefined;
   readonly messagingConfig?: Partial<MessagingConfig> | undefined;
+  readonly outboxLagReader?: OutboxLagReader | undefined;
 }
 
 class NoopMessagePublisher implements MessagePublisher {
@@ -168,11 +176,17 @@ const WORKER_PROVIDERS: Provider[] = [
 ];
 
 @Module({
-  controllers: [WalletsController, WageringController, HealthController],
+  controllers: [WalletsController, WageringController, HealthController, MetricsController],
   providers: [
     {
       provide: DI_TOKENS.MESSAGING_CONFIG,
       useFactory: (): MessagingConfig => loadMessagingConfig(),
+    },
+    {
+      provide: DI_TOKENS.LOGGER,
+      inject: [DI_TOKENS.MESSAGING_CONFIG],
+      useFactory: (config: MessagingConfig): StructuredLoggerService =>
+        new StructuredLoggerService(config),
     },
     {
       provide: DI_TOKENS.CLOCK,
@@ -196,10 +210,31 @@ const WORKER_PROVIDERS: Provider[] = [
       },
     },
     {
-      provide: DI_TOKENS.TRANSACTION_RUNNER,
+      provide: DI_TOKENS.OUTBOX_LAG_READER,
       inject: [DI_TOKENS.MIKRO_ORM],
-      useFactory: (orm: MikroORM): TransactionRunner => {
-        return new MikroOrmTransactionRunner(orm);
+      useFactory: (orm: MikroORM): OutboxLagReader => {
+        return async (now: Date) => {
+          const em = orm.em.fork();
+          const repo = new MikroOrmOutboxRepository(em);
+          return repo.getLagMetrics(now);
+        };
+      },
+    },
+    {
+      provide: DI_TOKENS.METRICS,
+      inject: [DI_TOKENS.OUTBOX_LAG_READER],
+      useFactory: (outboxLagReader: OutboxLagReader): MetricsService =>
+        new MetricsService(outboxLagReader),
+    },
+    {
+      provide: DI_TOKENS.TRANSACTION_RUNNER,
+      inject: [DI_TOKENS.MIKRO_ORM, DI_TOKENS.METRICS, DI_TOKENS.LOGGER],
+      useFactory: (
+        orm: MikroORM,
+        metrics: MetricsService,
+        logger: StructuredLoggerService,
+      ): TransactionRunner => {
+        return new MikroOrmTransactionRunner(orm, metrics, logger);
       },
     },
     {
@@ -273,13 +308,31 @@ export class AppModule implements NestModule, OnApplicationShutdown {
       send: async () => ({}) as never,
     };
 
+    const defaultTestingOutboxLagReader: OutboxLagReader =
+      overrides.outboxLagReader ??
+      (async () => overrides.transactionRunner.runInTransaction((repos) => repos.outbox.getLagMetrics(new Date())));
+
     return {
       module: AppModule,
-      controllers: [WalletsController, WageringController, HealthController],
+      controllers: [WalletsController, WageringController, HealthController, MetricsController],
       providers: [
         {
           provide: DI_TOKENS.MESSAGING_CONFIG,
           useValue: testingConfig,
+        },
+        {
+          provide: DI_TOKENS.LOGGER,
+          useValue: new StructuredLoggerService(testingConfig, { minLevel: 'silent' }),
+        },
+        {
+          provide: DI_TOKENS.OUTBOX_LAG_READER,
+          useValue: defaultTestingOutboxLagReader,
+        },
+        {
+          provide: DI_TOKENS.METRICS,
+          inject: [DI_TOKENS.OUTBOX_LAG_READER],
+          useFactory: (outboxLagReader: OutboxLagReader): MetricsService =>
+            new MetricsService(outboxLagReader),
         },
         {
           provide: DI_TOKENS.CLOCK,

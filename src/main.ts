@@ -1,7 +1,9 @@
 import 'reflect-metadata';
 import { NestFactory } from '@nestjs/core';
 import { AppModule } from './app.module';
+import { DI_TOKENS } from './infrastructure/config/di-tokens';
 import { loadMessagingConfig } from './infrastructure/config/messaging.config';
+import { StructuredLoggerService } from './infrastructure/observability/structured-logger.service';
 
 async function bootstrap(): Promise<void> {
   const messagingConfig = loadMessagingConfig();
@@ -15,20 +17,15 @@ async function bootstrap(): Promise<void> {
     const port = Number(process.env.PORT ?? 3000);
     await app.listen(port, '0.0.0.0');
 
-    console.log(
-      JSON.stringify({
-        level: 'info',
-        event: 'app.bootstrap.started',
-        mode: 'http_and_workers',
-        port,
-        instanceId: messagingConfig.instanceId,
-        httpServerEnabled: true,
-        sqsConsumerEnabled: messagingConfig.sqsConsumerEnabled,
-        outboxPublisherEnabled: messagingConfig.outboxPublisherEnabled,
-        pendingRefWorkerEnabled: messagingConfig.pendingRefWorkerEnabled,
-        timestamp: new Date().toISOString(),
-      }),
-    );
+    const logger = app.get<StructuredLoggerService>(DI_TOKENS.LOGGER);
+    logger.info('app.bootstrap.started', {
+      mode: 'http_and_workers',
+      port,
+      httpServerEnabled: true,
+      sqsConsumerEnabled: messagingConfig.sqsConsumerEnabled,
+      outboxPublisherEnabled: messagingConfig.outboxPublisherEnabled,
+      pendingRefWorkerEnabled: messagingConfig.pendingRefWorkerEnabled,
+    });
     return;
   }
 
@@ -38,19 +35,14 @@ async function bootstrap(): Promise<void> {
   appContext.enableShutdownHooks();
   await appContext.init();
 
-  console.log(
-    JSON.stringify({
-      level: 'info',
-      event: 'app.bootstrap.started',
-      mode: 'workers_only',
-      instanceId: messagingConfig.instanceId,
-      httpServerEnabled: false,
-      sqsConsumerEnabled: messagingConfig.sqsConsumerEnabled,
-      outboxPublisherEnabled: messagingConfig.outboxPublisherEnabled,
-      pendingRefWorkerEnabled: messagingConfig.pendingRefWorkerEnabled,
-      timestamp: new Date().toISOString(),
-    }),
-  );
+  const logger = appContext.get<StructuredLoggerService>(DI_TOKENS.LOGGER);
+  logger.info('app.bootstrap.started', {
+    mode: 'workers_only',
+    httpServerEnabled: false,
+    sqsConsumerEnabled: messagingConfig.sqsConsumerEnabled,
+    outboxPublisherEnabled: messagingConfig.outboxPublisherEnabled,
+    pendingRefWorkerEnabled: messagingConfig.pendingRefWorkerEnabled,
+  });
 
   const anyWorkerEnabled =
     messagingConfig.sqsConsumerEnabled ||
@@ -58,14 +50,7 @@ async function bootstrap(): Promise<void> {
     messagingConfig.pendingRefWorkerEnabled;
 
   if (!anyWorkerEnabled) {
-    console.warn(
-      JSON.stringify({
-        level: 'warn',
-        event: 'app.bootstrap.no_active_subsystems',
-        instanceId: messagingConfig.instanceId,
-        timestamp: new Date().toISOString(),
-      }),
-    );
+    logger.warn('app.bootstrap.no_active_subsystems', {});
     await appContext.close();
   }
 }

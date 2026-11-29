@@ -5,6 +5,7 @@ import {
   Headers,
   HttpStatus,
   Inject,
+  Optional,
   Param,
   Post,
   Req,
@@ -15,6 +16,10 @@ import { InvalidInputError } from '../../../application/errors/application-error
 import { GetWagerTransactionUseCase } from '../../../application/use-cases/get-wager-transaction.use-case';
 import { ProcessWagerTransactionUseCase } from '../../../application/use-cases/process-wager-transaction.use-case';
 import { WagerStatus } from '../../../domain/wagering/wager-status';
+import { DI_TOKENS } from '../../../infrastructure/config/di-tokens';
+import { updateLogContext } from '../../../infrastructure/observability/log-context';
+import type { MetricsService } from '../../../infrastructure/observability/metrics.service';
+import type { StructuredLoggerService } from '../../../infrastructure/observability/structured-logger.service';
 import {
   NonEmptyStringParamPipe,
   SubmitWagerTransactionValidationPipe,
@@ -34,6 +39,12 @@ export class WageringController {
     private readonly processWagerTransactionUseCase: ProcessWagerTransactionUseCase,
     @Inject(GetWagerTransactionUseCase)
     private readonly getWagerTransactionUseCase: GetWagerTransactionUseCase,
+    @Optional()
+    @Inject(DI_TOKENS.METRICS)
+    private readonly metrics?: MetricsService,
+    @Optional()
+    @Inject(DI_TOKENS.LOGGER)
+    private readonly logger?: StructuredLoggerService,
   ) {}
 
   @Post('wagering/transactions')
@@ -58,7 +69,12 @@ export class WageringController {
     }
 
     const correlationId = resolveRequestCorrelationId(req);
+    updateLogContext({
+      walletId: body.walletId,
+      providerId: body.providerId,
+    });
 
+    const startedAtMs = performance.now();
     const result = await this.processWagerTransactionUseCase.execute({
       providerId: body.providerId,
       externalTransactionId: body.externalTransactionId,
@@ -72,9 +88,26 @@ export class WageringController {
       referenceExternalTransactionId: body.referenceExternalTransactionId,
       correlationId,
     });
+    const durationMs = performance.now() - startedAtMs;
+
+    this.metrics?.observeTransactionDuration('http', result.outcome, durationMs);
+
+    if (result.outcome !== 'conflict') {
+      updateLogContext({ transactionId: result.transactionId });
+    } else if (result.existingTransactionId !== null) {
+      updateLogContext({ transactionId: result.existingTransactionId });
+    }
 
     switch (result.outcome) {
       case 'processed':
+        this.metrics?.recordTransaction('http', body.kind, result.status);
+        this.logger?.info('wager.transaction.processed', {
+          source: 'http',
+          kind: body.kind,
+          status: result.status,
+          idempotentReplay: false,
+          durationMs: Number(durationMs.toFixed(2)),
+        });
         res.status(HttpStatus.OK);
         return {
           transactionId: result.transactionId,
@@ -85,6 +118,13 @@ export class WageringController {
         };
 
       case 'pendingReference':
+        this.metrics?.recordTransaction('http', body.kind, result.status);
+        this.logger?.info('wager.transaction.pending_reference', {
+          source: 'http',
+          kind: body.kind,
+          status: result.status,
+          durationMs: Number(durationMs.toFixed(2)),
+        });
         res.status(HttpStatus.ACCEPTED);
         return {
           transactionId: result.transactionId,
@@ -94,6 +134,15 @@ export class WageringController {
         };
 
       case 'rejected':
+        this.metrics?.recordTransaction('http', body.kind, result.status);
+        this.metrics?.recordRejection('http', result.failureCode);
+        this.logger?.warn('wager.transaction.rejected', {
+          source: 'http',
+          kind: body.kind,
+          status: result.status,
+          failureCode: result.failureCode,
+          durationMs: Number(durationMs.toFixed(2)),
+        });
         res.status(HttpStatus.UNPROCESSABLE_ENTITY);
         return {
           transactionId: result.transactionId,
@@ -105,6 +154,12 @@ export class WageringController {
         };
 
       case 'conflict':
+        this.metrics?.recordDuplicate('http', 'idempotency_conflict');
+        this.logger?.warn('wager.transaction.idempotency_conflict', {
+          source: 'http',
+          kind: body.kind,
+          existingTransactionId: result.existingTransactionId,
+        });
         res.status(HttpStatus.CONFLICT);
         return {
           code: 'IDEMPOTENCY_CONFLICT',
@@ -115,6 +170,13 @@ export class WageringController {
         };
 
       case 'replay': {
+        this.metrics?.recordDuplicate('http', 'idempotency_replay');
+        this.logger?.info('wager.transaction.idempotent_replay', {
+          source: 'http',
+          kind: body.kind,
+          status: result.status,
+          durationMs: Number(durationMs.toFixed(2)),
+        });
         res.status(this.statusCodeForReplayStatus(result.status));
         return {
           transactionId: result.transactionId,
@@ -132,6 +194,7 @@ export class WageringController {
   public async getById(
     @Param('transactionId', new UuidParamPipe('transactionId')) transactionId: string,
   ): Promise<WagerTransactionDto> {
+    updateLogContext({ transactionId });
     return this.getWagerTransactionUseCase.execute({
       by: 'id',
       transactionId,
@@ -144,6 +207,7 @@ export class WageringController {
     @Param('externalTransactionId', new NonEmptyStringParamPipe('externalTransactionId'))
     externalTransactionId: string,
   ): Promise<WagerTransactionDto> {
+    updateLogContext({ providerId });
     return this.getWagerTransactionUseCase.execute({
       by: 'providerExternalId',
       providerId,

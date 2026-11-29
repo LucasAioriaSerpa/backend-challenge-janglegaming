@@ -82,3 +82,17 @@ export function isTransientPgError(error: unknown): boolean {
 
   return code.startsWith('08');
 }
+
+const LOCK_CONFLICT_SQL_STATES = new Set<string>([
+  '40001', // serialization_failure
+  '40P01', // deadlock_detected
+  '55P03', // lock_not_available / lock_timeout
+]);
+
+export function extractLockConflictSqlState(error: unknown): string | null {
+  const { code } = extractPgErrorCode(error);
+  if (code !== null && LOCK_CONFLICT_SQL_STATES.has(code)) {
+    return code;
+  }
+  return null;
+}

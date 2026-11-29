@@ -1,6 +1,7 @@
 import {
   Inject,
   Injectable,
+  Optional,
   type OnApplicationShutdown,
   type OnModuleInit,
 } from '@nestjs/common';
@@ -8,6 +9,9 @@ import type { ReprocessPendingReferenceResult } from '../../../application/dtos/
 import { ReprocessPendingReferenceUseCase } from '../../../application/use-cases/reprocess-pending-reference.use-case';
 import { DI_TOKENS } from '../../config/di-tokens';
 import type { MessagingConfig } from '../../config/messaging.config';
+import { runWithLogContext } from '../../observability/log-context';
+import type { MetricsService } from '../../observability/metrics.service';
+import type { StructuredLoggerService } from '../../observability/structured-logger.service';
 import {
   computePollErrorBackoffMs,
   interruptibleSleep,
@@ -37,6 +41,12 @@ export class PendingReferenceWorker implements OnModuleInit, OnApplicationShutdo
     private readonly reprocessPendingReference: ReprocessPendingReferenceUseCase,
     @Inject(DI_TOKENS.MESSAGING_CONFIG)
     messagingConfig: MessagingConfig | PendingReferenceWorkerConfig,
+    @Optional()
+    @Inject(DI_TOKENS.METRICS)
+    private readonly metrics?: MetricsService,
+    @Optional()
+    @Inject(DI_TOKENS.LOGGER)
+    private readonly logger?: StructuredLoggerService,
   ) {
     if ('pendingRefBatchSize' in messagingConfig) {
       this.config = {
@@ -72,18 +82,12 @@ export class PendingReferenceWorker implements OnModuleInit, OnApplicationShutdo
     this.stopping = false;
     this.loopAbortController = new AbortController();
 
-    console.log(
-      JSON.stringify({
-        level: 'info',
-        event: 'pending_reference.worker.started',
-        instanceId: this.config.instanceId,
-        batchSize: this.config.batchSize,
-        pollIntervalMs: this.config.pollIntervalMs,
-        maxAttempts: this.config.maxAttempts,
-        ttlHours: this.config.ttlHours,
-        timestamp: new Date().toISOString(),
-      }),
-    );
+    this.emitLog('info', 'pending_reference.worker.started', {
+      batchSize: this.config.batchSize,
+      pollIntervalMs: this.config.pollIntervalMs,
+      maxAttempts: this.config.maxAttempts,
+      ttlHours: this.config.ttlHours,
+    });
 
     this.loopPromise = this.runLoop(this.loopAbortController.signal);
   }
@@ -109,14 +113,7 @@ export class PendingReferenceWorker implements OnModuleInit, OnApplicationShutdo
       this.loopPromise = null;
     }
 
-    console.log(
-      JSON.stringify({
-        level: 'info',
-        event: 'pending_reference.worker.stopped',
-        instanceId: this.config.instanceId,
-        timestamp: new Date().toISOString(),
-      }),
-    );
+    this.emitLog('info', 'pending_reference.worker.stopped', {});
   }
 
   public async runOnce(): Promise<ReprocessPendingReferenceResult> {
@@ -124,20 +121,39 @@ export class PendingReferenceWorker implements OnModuleInit, OnApplicationShutdo
       return this.inFlightTick;
     }
 
-    const tick = this.reprocessPendingReference
-      .execute({
-        batchSize: this.config.batchSize,
-        maxAttempts: this.config.maxAttempts,
-        ttlHours: this.config.ttlHours,
-        ...(this.config.baseDelayMs !== undefined
-          ? { baseDelayMs: this.config.baseDelayMs }
-          : {}),
-      })
-      .finally(() => {
-        if (this.inFlightTick === tick) {
-          this.inFlightTick = null;
-        }
-      });
+    const tick = runWithLogContext(
+      {
+        instanceId: this.config.instanceId,
+        component: 'pending-reference-worker',
+      },
+      () =>
+        this.reprocessPendingReference
+          .execute({
+            batchSize: this.config.batchSize,
+            maxAttempts: this.config.maxAttempts,
+            ttlHours: this.config.ttlHours,
+            ...(this.config.baseDelayMs !== undefined
+              ? { baseDelayMs: this.config.baseDelayMs }
+              : {}),
+          })
+          .then((result) => {
+            if (result.rescheduled > 0) {
+              this.metrics?.recordRetry('pending_reference_worker', result.rescheduled);
+            }
+            for (let i = 0; i < result.processed; i += 1) {
+              this.metrics?.recordTransaction('pending_ref_worker', 'REVERSAL', 'PROCESSED');
+            }
+            for (let i = 0; i < result.rejected; i += 1) {
+              this.metrics?.recordTransaction('pending_ref_worker', 'REVERSAL', 'REJECTED');
+            }
+            return result;
+          })
+          .finally(() => {
+            if (this.inFlightTick === tick) {
+              this.inFlightTick = null;
+            }
+          }),
+    );
 
     this.inFlightTick = tick;
     return tick;
@@ -152,19 +168,13 @@ export class PendingReferenceWorker implements OnModuleInit, OnApplicationShutdo
         consecutiveErrors = 0;
 
         if (result.scanned > 0) {
-          console.log(
-            JSON.stringify({
-              level: 'info',
-              event: 'pending_reference.worker.batch',
-              instanceId: this.config.instanceId,
-              scanned: result.scanned,
-              processed: result.processed,
-              rejected: result.rejected,
-              rescheduled: result.rescheduled,
-              skipped: result.skipped,
-              timestamp: new Date().toISOString(),
-            }),
-          );
+          this.emitLog('info', 'pending_reference.worker.batch', {
+            scanned: result.scanned,
+            processed: result.processed,
+            rejected: result.rejected,
+            rescheduled: result.rescheduled,
+            skipped: result.skipped,
+          });
         }
 
         await interruptibleSleep(this.config.pollIntervalMs, signal);
@@ -181,22 +191,42 @@ export class PendingReferenceWorker implements OnModuleInit, OnApplicationShutdo
         );
 
         if (consecutiveErrors === 1 || consecutiveErrors % 10 === 0) {
-          console.error(
-            JSON.stringify({
-              level: 'error',
-              event: 'pending_reference.worker.error',
-              instanceId: this.config.instanceId,
-              consecutiveErrors,
-              backoffMs,
-              message:
-                error instanceof Error ? error.message : 'Pending reference worker tick failed',
-              timestamp: new Date().toISOString(),
-            }),
-          );
+          this.emitLog('error', 'pending_reference.worker.error', {
+            consecutiveErrors,
+            backoffMs,
+            message:
+              error instanceof Error ? error.message : 'Pending reference worker tick failed',
+          });
         }
 
         await interruptibleSleep(backoffMs, signal);
       }
+    }
+  }
+
+  private emitLog(
+    level: 'info' | 'warn' | 'error',
+    event: string,
+    fields: Readonly<Record<string, unknown>>,
+  ): void {
+    if (this.logger) {
+      this.logger.emit(level, event, fields);
+      return;
+    }
+
+    const line = JSON.stringify({
+      level,
+      event,
+      instanceId: this.config.instanceId,
+      ...fields,
+      timestamp: new Date().toISOString(),
+    });
+    if (level === 'error') {
+      console.error(line);
+    } else if (level === 'warn') {
+      console.warn(line);
+    } else {
+      console.log(line);
     }
   }
 }

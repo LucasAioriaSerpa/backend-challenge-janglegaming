@@ -1,6 +1,7 @@
 import {
   Inject,
   Injectable,
+  Optional,
   type OnApplicationShutdown,
   type OnModuleInit,
 } from '@nestjs/common';
@@ -8,6 +9,9 @@ import type { PublishOutboxBatchResult } from '../../../application/dtos/outbox.
 import { PublishOutboxBatchUseCase } from '../../../application/use-cases/publish-outbox-batch.use-case';
 import { DI_TOKENS } from '../../config/di-tokens';
 import type { MessagingConfig } from '../../config/messaging.config';
+import { runWithLogContext } from '../../observability/log-context';
+import type { MetricsService } from '../../observability/metrics.service';
+import type { StructuredLoggerService } from '../../observability/structured-logger.service';
 import {
   computePollErrorBackoffMs,
   interruptibleSleep,
@@ -35,6 +39,12 @@ export class OutboxPublisherWorker implements OnModuleInit, OnApplicationShutdow
     private readonly publishOutboxBatch: PublishOutboxBatchUseCase,
     @Inject(DI_TOKENS.MESSAGING_CONFIG)
     messagingConfig: MessagingConfig | OutboxPublisherWorkerConfig,
+    @Optional()
+    @Inject(DI_TOKENS.METRICS)
+    private readonly metrics?: MetricsService,
+    @Optional()
+    @Inject(DI_TOKENS.LOGGER)
+    private readonly logger?: StructuredLoggerService,
   ) {
     if ('outboxBatchSize' in messagingConfig) {
       this.config = {
@@ -68,17 +78,11 @@ export class OutboxPublisherWorker implements OnModuleInit, OnApplicationShutdow
     this.stopping = false;
     this.loopAbortController = new AbortController();
 
-    console.log(
-      JSON.stringify({
-        level: 'info',
-        event: 'outbox.publisher.started',
-        instanceId: this.config.instanceId,
-        batchSize: this.config.batchSize,
-        pollIntervalMs: this.config.pollIntervalMs,
-        maxAttempts: this.config.maxAttempts,
-        timestamp: new Date().toISOString(),
-      }),
-    );
+    this.emitLog('info', 'outbox.publisher.started', {
+      batchSize: this.config.batchSize,
+      pollIntervalMs: this.config.pollIntervalMs,
+      maxAttempts: this.config.maxAttempts,
+    });
 
     this.loopPromise = this.runLoop(this.loopAbortController.signal);
   }
@@ -104,14 +108,7 @@ export class OutboxPublisherWorker implements OnModuleInit, OnApplicationShutdow
       this.loopPromise = null;
     }
 
-    console.log(
-      JSON.stringify({
-        level: 'info',
-        event: 'outbox.publisher.stopped',
-        instanceId: this.config.instanceId,
-        timestamp: new Date().toISOString(),
-      }),
-    );
+    this.emitLog('info', 'outbox.publisher.stopped', {});
   }
 
   public async runOnce(): Promise<PublishOutboxBatchResult> {
@@ -119,16 +116,29 @@ export class OutboxPublisherWorker implements OnModuleInit, OnApplicationShutdow
       return this.inFlightTick;
     }
 
-    const tick = this.publishOutboxBatch
-      .execute({
-        batchSize: this.config.batchSize,
-        maxAttempts: this.config.maxAttempts,
-      })
-      .finally(() => {
-        if (this.inFlightTick === tick) {
-          this.inFlightTick = null;
-        }
-      });
+    const tick = runWithLogContext(
+      {
+        instanceId: this.config.instanceId,
+        component: 'outbox-publisher',
+      },
+      () =>
+        this.publishOutboxBatch
+          .execute({
+            batchSize: this.config.batchSize,
+            maxAttempts: this.config.maxAttempts,
+          })
+          .then((result) => {
+            if (result.failed > 0) {
+              this.metrics?.recordRetry('outbox_publisher', result.failed);
+            }
+            return result;
+          })
+          .finally(() => {
+            if (this.inFlightTick === tick) {
+              this.inFlightTick = null;
+            }
+          }),
+    );
 
     this.inFlightTick = tick;
     return tick;
@@ -143,22 +153,16 @@ export class OutboxPublisherWorker implements OnModuleInit, OnApplicationShutdow
         consecutiveErrors = 0;
 
         if (result.exhausted > 0) {
-          console.error(
-            JSON.stringify({
-              level: 'error',
-              event: 'outbox.publisher.max_attempts_reached',
-              instanceId: this.config.instanceId,
-              exhausted: result.exhausted,
-              maxAttempts: this.config.maxAttempts,
-              timestamp: new Date().toISOString(),
-            }),
-          );
+          this.emitLog('error', 'outbox.publisher.max_attempts_reached', {
+            exhausted: result.exhausted,
+            maxAttempts: this.config.maxAttempts,
+          });
         }
 
         if (result.failed > 0) {
           await interruptibleSleep(Math.max(this.config.pollIntervalMs, 1_000), signal);
         } else if (result.claimed >= this.config.batchSize && result.published > 0) {
-          // Lote cheio publicado com sucesso: busca imediatamente o próximo lote sem esperar.
+          // Lote cheio publicado com sucesso: busca imediatamente o proximo lote sem esperar.
           continue;
         } else {
           await interruptibleSleep(this.config.pollIntervalMs, signal);
@@ -176,21 +180,41 @@ export class OutboxPublisherWorker implements OnModuleInit, OnApplicationShutdow
         );
 
         if (consecutiveErrors === 1 || consecutiveErrors % 20 === 0) {
-          console.error(
-            JSON.stringify({
-              level: 'error',
-              event: 'outbox.publisher.error',
-              instanceId: this.config.instanceId,
-              consecutiveErrors,
-              backoffMs,
-              message: error instanceof Error ? error.message : 'Outbox publish batch failed',
-              timestamp: new Date().toISOString(),
-            }),
-          );
+          this.emitLog('error', 'outbox.publisher.error', {
+            consecutiveErrors,
+            backoffMs,
+            message: error instanceof Error ? error.message : 'Outbox publish batch failed',
+          });
         }
 
         await interruptibleSleep(backoffMs, signal);
       }
+    }
+  }
+
+  private emitLog(
+    level: 'info' | 'warn' | 'error',
+    event: string,
+    fields: Readonly<Record<string, unknown>>,
+  ): void {
+    if (this.logger) {
+      this.logger.emit(level, event, fields);
+      return;
+    }
+
+    const line = JSON.stringify({
+      level,
+      event,
+      instanceId: this.config.instanceId,
+      ...fields,
+      timestamp: new Date().toISOString(),
+    });
+    if (level === 'error') {
+      console.error(line);
+    } else if (level === 'warn') {
+      console.warn(line);
+    } else {
+      console.log(line);
     }
   }
 }

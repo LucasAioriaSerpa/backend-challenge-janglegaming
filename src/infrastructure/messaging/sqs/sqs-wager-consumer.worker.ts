@@ -12,6 +12,7 @@ import {
 import {
   Inject,
   Injectable,
+  Optional,
   type OnApplicationShutdown,
   type OnModuleInit,
 } from '@nestjs/common';
@@ -23,6 +24,9 @@ import { ProcessWagerTransactionUseCase } from '../../../application/use-cases/p
 import { DomainError } from '../../../domain/shared/domain-error';
 import { DI_TOKENS } from '../../config/di-tokens';
 import type { MessagingConfig } from '../../config/messaging.config';
+import { runWithLogContext, updateLogContext } from '../../observability/log-context';
+import type { MetricsService } from '../../observability/metrics.service';
+import type { StructuredLoggerService } from '../../observability/structured-logger.service';
 import { isTransientPgError } from '../../persistence/mikroorm/pg-error';
 import {
   computePollErrorBackoffMs,
@@ -152,6 +156,12 @@ export class SqsWagerConsumerWorker implements OnModuleInit, OnApplicationShutdo
     private readonly processWagerTransaction: ProcessWagerTransactionUseCase,
     @Inject(DI_TOKENS.MESSAGING_CONFIG)
     messagingConfig: MessagingConfig | SqsWagerConsumerConfig,
+    @Optional()
+    @Inject(DI_TOKENS.METRICS)
+    private readonly metrics?: MetricsService,
+    @Optional()
+    @Inject(DI_TOKENS.LOGGER)
+    private readonly logger?: StructuredLoggerService,
   ) {
     if ('wagerQueueUrl' in messagingConfig) {
       this.config = {
@@ -190,17 +200,11 @@ export class SqsWagerConsumerWorker implements OnModuleInit, OnApplicationShutdo
     this.stopping = false;
     this.loopAbortController = new AbortController();
 
-    console.log(
-      JSON.stringify({
-        level: 'info',
-        event: 'sqs.consumer.started',
-        instanceId: this.config.instanceId,
-        consumerName: this.config.consumerName,
-        concurrency: this.config.concurrency,
-        waitTimeSeconds: this.config.waitTimeSeconds,
-        timestamp: new Date().toISOString(),
-      }),
-    );
+    this.emitLog('info', 'sqs.consumer.started', {
+      consumerName: this.config.consumerName,
+      concurrency: this.config.concurrency,
+      waitTimeSeconds: this.config.waitTimeSeconds,
+    });
 
     this.loopPromise = this.runPollLoop(this.loopAbortController.signal);
   }
@@ -243,15 +247,10 @@ export class SqsWagerConsumerWorker implements OnModuleInit, OnApplicationShutdo
       }
     }
 
-    console.log(
-      JSON.stringify({
-        level: 'info',
-        event: 'sqs.consumer.stopped',
-        instanceId: this.config.instanceId,
-        consumerName: this.config.consumerName,
-        timestamp: new Date().toISOString(),
-      }),
-    );
+    this.metrics?.setSqsInFlight(this.inFlight.size);
+    this.emitLog('info', 'sqs.consumer.stopped', {
+      consumerName: this.config.consumerName,
+    });
   }
 
   public getInFlightCount(): number {
@@ -290,8 +289,10 @@ export class SqsWagerConsumerWorker implements OnModuleInit, OnApplicationShutdo
     for (const message of messages) {
       const task = this.handleMessage(message).finally(() => {
         this.inFlight.delete(task);
+        this.metrics?.setSqsInFlight(this.inFlight.size);
       });
       this.inFlight.set(task, message);
+      this.metrics?.setSqsInFlight(this.inFlight.size);
     }
 
     return messages.length;
@@ -309,99 +310,162 @@ export class SqsWagerConsumerWorker implements OnModuleInit, OnApplicationShutdo
         error instanceof PermanentMessageError ? error.reasonCode : 'PERMANENT_PARSE_ERROR';
       const detail = error instanceof Error ? error.message : 'Invalid SQS message';
 
-      await this.routeToDlqAndAck(message, {
-        reasonCode,
-        errorMessage: detail,
-        receiveCount,
-        correlationId: sqsMessageId,
-      });
+      await runWithLogContext(
+        {
+          instanceId: this.config.instanceId,
+          component: 'sqs-consumer',
+          correlationId: sqsMessageId,
+          messageId: sqsMessageId,
+        },
+        async () => {
+          await this.routeToDlqAndAck(message, {
+            reasonCode,
+            errorMessage: detail,
+            receiveCount,
+            correlationId: sqsMessageId,
+          });
+        },
+      );
       return;
     }
 
-    try {
-      const result = await this.processWagerTransaction.execute({
-        providerId: parsed.data.providerId,
-        externalTransactionId: parsed.data.externalTransactionId,
-        idempotencyKey: parsed.data.idempotencyKey,
-        playerId: parsed.data.playerId,
-        walletId: parsed.data.walletId,
-        roundId: parsed.data.roundId,
-        gameId: parsed.data.gameId,
-        kind: parsed.data.kind,
-        money: parsed.data.money,
-        referenceExternalTransactionId: parsed.data.referenceExternalTransactionId,
+    await runWithLogContext(
+      {
+        instanceId: this.config.instanceId,
+        component: 'sqs-consumer',
         correlationId: parsed.correlationId,
-        causationId: parsed.causationId,
-        inboxContext: {
-          consumerName: this.config.consumerName,
-          messageId: parsed.messageId,
-          payloadHash: parsed.inboxPayloadHash,
-        },
-      });
+        messageId: parsed.messageId,
+        walletId: parsed.data.walletId,
+        providerId: parsed.data.providerId,
+      },
+      async () => {
+        const startedAtMs = performance.now();
 
-      if (result.outcome === 'conflict') {
-        await this.routeToDlqAndAck(message, {
-          reasonCode: 'IDEMPOTENCY_CONFLICT',
-          errorMessage: result.message,
-          receiveCount,
-          correlationId: parsed.correlationId,
-          messageId: parsed.messageId,
-          transactionId: result.existingTransactionId ?? undefined,
-          walletId: parsed.data.walletId,
-          providerId: parsed.data.providerId,
-        });
-        return;
-      }
+        try {
+          const result = await this.processWagerTransaction.execute({
+            providerId: parsed.data.providerId,
+            externalTransactionId: parsed.data.externalTransactionId,
+            idempotencyKey: parsed.data.idempotencyKey,
+            playerId: parsed.data.playerId,
+            walletId: parsed.data.walletId,
+            roundId: parsed.data.roundId,
+            gameId: parsed.data.gameId,
+            kind: parsed.data.kind,
+            money: parsed.data.money,
+            referenceExternalTransactionId: parsed.data.referenceExternalTransactionId,
+            correlationId: parsed.correlationId,
+            causationId: parsed.causationId,
+            inboxContext: {
+              consumerName: this.config.consumerName,
+              messageId: parsed.messageId,
+              payloadHash: parsed.inboxPayloadHash,
+            },
+          });
 
-      // Outcomes processed, rejected, pendingReference e replay são decisões
-      // duráveis já persistidas no PostgreSQL; o ack ocorre somente após o commit.
-      await this.ackMessage(message);
-    } catch (error: unknown) {
-      if (isTransientError(error)) {
-        if (receiveCount >= this.config.maxReceiveCount) {
+          const durationMs = performance.now() - startedAtMs;
+          this.metrics?.observeTransactionDuration('sqs', result.outcome, durationMs);
+
+          if (result.outcome !== 'conflict') {
+            updateLogContext({ transactionId: result.transactionId });
+          } else if (result.existingTransactionId !== null) {
+            updateLogContext({ transactionId: result.existingTransactionId });
+          }
+
+          if (result.outcome === 'conflict') {
+            this.metrics?.recordDuplicate('sqs', 'idempotency_conflict');
+            await this.routeToDlqAndAck(message, {
+              reasonCode: 'IDEMPOTENCY_CONFLICT',
+              errorMessage: result.message,
+              receiveCount,
+              correlationId: parsed.correlationId,
+              messageId: parsed.messageId,
+              transactionId: result.existingTransactionId ?? undefined,
+              walletId: parsed.data.walletId,
+              providerId: parsed.data.providerId,
+            });
+            return;
+          }
+
+          if (result.outcome === 'replay') {
+            this.metrics?.recordDuplicate('sqs', 'inbox');
+            this.emitLog('info', 'sqs.message.idempotent_replay', {
+              kind: parsed.data.kind,
+              status: result.status,
+              durationMs: Number(durationMs.toFixed(2)),
+            });
+          } else if (result.outcome === 'rejected') {
+            this.metrics?.recordTransaction('sqs', parsed.data.kind, result.status);
+            this.metrics?.recordRejection('sqs', result.failureCode);
+            this.emitLog('warn', 'sqs.message.business_rejected', {
+              kind: parsed.data.kind,
+              status: result.status,
+              failureCode: result.failureCode,
+              durationMs: Number(durationMs.toFixed(2)),
+            });
+          } else {
+            this.metrics?.recordTransaction('sqs', parsed.data.kind, result.status);
+            this.emitLog('info', 'sqs.message.processed', {
+              kind: parsed.data.kind,
+              status: result.status,
+              durationMs: Number(durationMs.toFixed(2)),
+            });
+          }
+
+          // Outcomes processed, rejected, pendingReference e replay sao decisoes
+          // duraveis ja persistidas no PostgreSQL; o ack ocorre somente apos o commit.
+          await this.ackMessage(message);
+        } catch (error: unknown) {
+          const durationMs = performance.now() - startedAtMs;
+          this.metrics?.observeTransactionDuration('sqs', 'error', durationMs);
+
+          if (isTransientError(error)) {
+            if (receiveCount >= this.config.maxReceiveCount) {
+              await this.routeToDlqAndAck(message, {
+                reasonCode: 'MAX_RECEIVE_COUNT_EXCEEDED',
+                errorMessage:
+                  error instanceof Error ? error.message : 'Transient error limit reached',
+                receiveCount,
+                correlationId: parsed.correlationId,
+                messageId: parsed.messageId,
+                walletId: parsed.data.walletId,
+                providerId: parsed.data.providerId,
+              });
+              return;
+            }
+
+            const backoffSeconds = computeVisibilityBackoffSeconds(
+              receiveCount,
+              this.config.retryBaseDelaySeconds ?? 2,
+              this.config.retryMaxDelaySeconds ?? 60,
+            );
+            await this.scheduleVisibilityRetry(message, backoffSeconds, {
+              correlationId: parsed.correlationId,
+              messageId: parsed.messageId,
+              walletId: parsed.data.walletId,
+              providerId: parsed.data.providerId,
+              receiveCount,
+              errorMessage: error instanceof Error ? error.message : 'Transient error',
+            });
+            return;
+          }
+
+          const reasonCode =
+            error instanceof DomainError || error instanceof InvalidInputError
+              ? error.code
+              : 'PERMANENT_PROCESSING_ERROR';
+
           await this.routeToDlqAndAck(message, {
-            reasonCode: 'MAX_RECEIVE_COUNT_EXCEEDED',
-            errorMessage: error instanceof Error ? error.message : 'Transient error limit reached',
+            reasonCode,
+            errorMessage: error instanceof Error ? error.message : 'Permanent processing error',
             receiveCount,
             correlationId: parsed.correlationId,
             messageId: parsed.messageId,
             walletId: parsed.data.walletId,
             providerId: parsed.data.providerId,
           });
-          return;
         }
-
-        const backoffSeconds = computeVisibilityBackoffSeconds(
-          receiveCount,
-          this.config.retryBaseDelaySeconds ?? 2,
-          this.config.retryMaxDelaySeconds ?? 60,
-        );
-        await this.scheduleVisibilityRetry(message, backoffSeconds, {
-          correlationId: parsed.correlationId,
-          messageId: parsed.messageId,
-          walletId: parsed.data.walletId,
-          providerId: parsed.data.providerId,
-          receiveCount,
-          errorMessage: error instanceof Error ? error.message : 'Transient error',
-        });
-        return;
-      }
-
-      const reasonCode =
-        error instanceof DomainError || error instanceof InvalidInputError
-          ? error.code
-          : 'PERMANENT_PROCESSING_ERROR';
-
-      await this.routeToDlqAndAck(message, {
-        reasonCode,
-        errorMessage: error instanceof Error ? error.message : 'Permanent processing error',
-        receiveCount,
-        correlationId: parsed.correlationId,
-        messageId: parsed.messageId,
-        walletId: parsed.data.walletId,
-        providerId: parsed.data.providerId,
-      });
-    }
+      },
+    );
   }
 
   private async runPollLoop(signal: AbortSignal): Promise<void> {
@@ -420,18 +484,12 @@ export class SqsWagerConsumerWorker implements OnModuleInit, OnApplicationShutdo
         const backoffMs = computePollErrorBackoffMs(consecutiveFailures);
 
         if (consecutiveFailures === 1 || consecutiveFailures % 10 === 0) {
-          console.error(
-            JSON.stringify({
-              level: 'error',
-              event: 'sqs.consumer.poll_error',
-              instanceId: this.config.instanceId,
-              consumerName: this.config.consumerName,
-              consecutiveFailures,
-              backoffMs,
-              message: error instanceof Error ? error.message : 'SQS poll failed',
-              timestamp: new Date().toISOString(),
-            }),
-          );
+          this.emitLog('error', 'sqs.consumer.poll_error', {
+            consumerName: this.config.consumerName,
+            consecutiveFailures,
+            backoffMs,
+            errorMessage: error instanceof Error ? error.message : 'SQS poll failed',
+          });
         }
 
         await interruptibleSleep(backoffMs, signal);
@@ -464,21 +522,16 @@ export class SqsWagerConsumerWorker implements OnModuleInit, OnApplicationShutdo
       readonly errorMessage: string;
     },
   ): Promise<void> {
-    console.warn(
-      JSON.stringify({
-        level: 'warn',
-        event: 'sqs.message.retry_scheduled',
-        instanceId: this.config.instanceId,
-        correlationId: meta.correlationId,
-        messageId: meta.messageId,
-        walletId: meta.walletId,
-        providerId: meta.providerId,
-        receiveCount: meta.receiveCount,
-        backoffSeconds,
-        error: meta.errorMessage,
-        timestamp: new Date().toISOString(),
-      }),
-    );
+    this.metrics?.recordRetry('sqs_consumer');
+    this.emitLog('warn', 'sqs.message.retry_scheduled', {
+      correlationId: meta.correlationId,
+      messageId: meta.messageId,
+      walletId: meta.walletId,
+      providerId: meta.providerId,
+      receiveCount: meta.receiveCount,
+      backoffSeconds,
+      error: meta.errorMessage,
+    });
 
     if (!message.ReceiptHandle) {
       return;
@@ -493,7 +546,7 @@ export class SqsWagerConsumerWorker implements OnModuleInit, OnApplicationShutdo
         }),
       );
     } catch {
-      // Se o ReceiptHandle já expirou ou o SQS oscilar, o VisibilityTimeout original expirará normalmente.
+      // Se o ReceiptHandle ja expirou ou o SQS oscilar, o VisibilityTimeout original expirara normalmente.
     }
   }
 
@@ -511,7 +564,7 @@ export class SqsWagerConsumerWorker implements OnModuleInit, OnApplicationShutdo
         }),
       );
     } catch {
-      // Melhor esforço durante encerramento gracioso.
+      // Melhor esforco durante encerramento gracioso.
     }
   }
 
@@ -558,20 +611,41 @@ export class SqsWagerConsumerWorker implements OnModuleInit, OnApplicationShutdo
 
     await this.ackMessage(message);
 
-    console.error(
-      JSON.stringify({
-        level: 'error',
-        event: 'sqs.message.dlq',
-        instanceId: this.config.instanceId,
-        reasonCode: meta.reasonCode,
-        correlationId: meta.correlationId,
-        messageId: meta.messageId ?? message.MessageId,
-        transactionId: meta.transactionId,
-        walletId: meta.walletId,
-        providerId: meta.providerId,
-        receiveCount: meta.receiveCount,
-        timestamp: new Date().toISOString(),
-      }),
-    );
+    this.metrics?.recordDlq(meta.reasonCode);
+    this.emitLog('error', 'sqs.message.dlq', {
+      reasonCode: meta.reasonCode,
+      correlationId: meta.correlationId,
+      messageId: meta.messageId ?? message.MessageId,
+      transactionId: meta.transactionId,
+      walletId: meta.walletId,
+      providerId: meta.providerId,
+      receiveCount: meta.receiveCount,
+    });
+  }
+
+  private emitLog(
+    level: 'info' | 'warn' | 'error',
+    event: string,
+    fields: Readonly<Record<string, unknown>>,
+  ): void {
+    if (this.logger) {
+      this.logger.emit(level, event, fields);
+      return;
+    }
+
+    const line = JSON.stringify({
+      level,
+      event,
+      instanceId: this.config.instanceId,
+      ...fields,
+      timestamp: new Date().toISOString(),
+    });
+    if (level === 'error') {
+      console.error(line);
+    } else if (level === 'warn') {
+      console.warn(line);
+    } else {
+      console.log(line);
+    }
   }
 }
