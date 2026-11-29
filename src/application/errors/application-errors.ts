@@ -35,3 +35,9 @@ export class TransientInfrastructureError extends ApplicationError {
     super(message, 'TRANSIENT_INFRASTRUCTURE_ERROR');
   }
 }
+
+export class InvalidInputError extends ApplicationError {
+  public constructor(message: string) {
+    super(message, 'INVALID_INPUT');
+  }
+}

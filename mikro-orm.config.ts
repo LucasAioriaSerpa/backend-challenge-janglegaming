@@ -61,10 +61,8 @@ export default defineConfig({
     max: Number.isNaN(poolMax) ? 20 : poolMax,
   },
   driverOptions: {
-    connection: {
-      lock_timeout: Number.isNaN(lockTimeoutMs) ? 3000 : lockTimeoutMs,
-      statement_timeout: Number.isNaN(statementTimeoutMs) ? 10000 : statementTimeoutMs,
-    },
+    lock_timeout: Number.isNaN(lockTimeoutMs) ? 3000 : lockTimeoutMs,
+    statement_timeout: Number.isNaN(statementTimeoutMs) ? 10000 : statementTimeoutMs,
   },
   debug: process.env.NODE_ENV === 'development',
 });

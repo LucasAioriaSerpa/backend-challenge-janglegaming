@@ -80,3 +80,26 @@ export interface ReprocessPendingReferenceResult {
   readonly rescheduled: number;
   readonly skipped: number;
 }
+
+export interface WagerTransactionDto {
+  readonly id: string;
+  readonly providerId: string;
+  readonly externalTransactionId: string;
+  readonly idempotencyKey: string;
+  readonly walletId: string;
+  readonly playerId: string;
+  readonly roundId: string;
+  readonly gameId: string;
+  readonly kind: WagerKind;
+  readonly status: WagerStatus;
+  readonly money: MoneyProps;
+  readonly referenceExternalTransactionId: string | null;
+  readonly referenceTransactionId: string | null;
+  readonly failureCode: FailureCode | null;
+  readonly balanceAfterSnapshot: MoneyProps | null;
+  readonly attempts: number;
+  readonly nextAttemptAt: string | null;
+  readonly expiresAt: string | null;
+  readonly createdAt: string;
+  readonly processedAt: string | null;
+}
