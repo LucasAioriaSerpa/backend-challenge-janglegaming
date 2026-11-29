@@ -42,11 +42,11 @@ services:
     volumes:
       - ./localstack/init-sqs.sh:/etc/localstack/init/ready.d/init-sqs.sh:ro
     healthcheck:
-      test: ["CMD-SHELL", "awslocal sqs get-queue-url --queue-name wager-transactions.fifo && awslocal sqs get-queue-url --queue-name wager-transactions-dlq.fifo && awslocal sqs get-queue-url --queue-name wager-events.fifo"]
+      test: ["CMD-SHELL", "awslocal sqs list-queues --output text | tr '\\t ' '\\n' | grep -cE '/(wager-transactions|wager-transactions-dlq|wager-events)\\.fifo' | grep -qx '3'"]
       interval: 5s
-      timeout: 5s
-      retries: 15
-      start_period: 10s
+      timeout: 15s
+      retries: 20
+      start_period: 15s
 
   migrator:
     build:
