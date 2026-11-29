@@ -1,77 +1,349 @@
-# Architecture & Design Decisions — Distributed Wagering Processor
+# ARCHITECTURE.md — Distributed Wagering Processor (arc42)
 
-Este documento registra as decisões arquiteturais, invariantes de negócio e banco, estratégia de concorrência, semântica de mensageria, modelo de observabilidade, limitações conhecidas e metodologia de teste de carga do **Distributed Wagering Processor**.
-
----
-
-## 1. Arquitetura em Camadas e Regra de Dependência
-
-O serviço segue Clean Architecture pragmática com quatro camadas explícitas:
-
-1. **`src/domain/`**: entidades ricas (`Wallet`, `WalletLedgerEntry`, `WagerTransaction`, `InboxMessage`, `OutboxMessage`), Value Object (`Money`), eventos (`IntegrationEvent` e 4 subclasses), erros tipados de domínio, `FailureCode` e `computePayloadHash`. Construtores são `private` e toda criação/reconstrução passa por factories estáticas (`open`/`create`/`enqueue`/`receive` para novas transições; `rehydrate` para reconstituição de estado persistido sem revalidar transições históricas).
-2. **`src/application/`**: casos de uso dedicados (`1 classe = 1 método execute`), DTOs de entrada/saída e apenas as portas de fronteiras externas (`WalletRepository`, `WagerTransactionRepository`, `LedgerRepository`, `InboxRepository`, `OutboxRepository`, `TransactionRunner`, `MessagePublisher`, `Clock`, `IdGenerator`, `ProviderIdentityPort`). Não há `BaseRepository<T>`, event sourcing completo nem camada CQRS separada.
-3. **`src/infrastructure/`**: implementações concretas para PostgreSQL (MikroORM v7), AWS SQS (LocalStack), workers assíncronos, health readiness probe, observabilidade (`AsyncLocalStorage` + `prom-client`) e `NoopProviderIdentityAdapter`.
-4. **`src/interfaces/http/`**: controllers REST, pipes de validação rigorosa de entrada, `CorrelationIdMiddleware`, `GlobalExceptionFilter` e `ProviderAuthGuard`.
-
-**Garantia automatizada:** `test/unit/architecture-dependencies.spec.ts` varre todos os arquivos em `src/domain` e `src/application` e falha o build de testes se houver qualquer import de `@nestjs/*`, `@mikro-orm/*`, `@aws-sdk/*`, `aws-sdk`, `pg` ou camadas externas.
+> Documentação arquitetural estruturada segundo o template **[arc42](https://arc42.org/)** para o **Distributed Wagering Processor** — serviço financeiro distribuído para processamento de transações de apostas de iGaming (`BET`, `WIN`, `LOSS`, `REFUND`, `ROLLBACK` e abertura interna `OPENING`).
 
 ---
 
-## 2. Modelagem Monetária e Persistência (`Money`, `decimal.js`, MikroORM v7)
+## Sumário (arc42)
 
-### Por que `decimal.js` + `numeric(19,2)` + `NumericDecimalType`
-- O JavaScript `number` (IEEE-754 binary64) introduz erros de representação em base 2 (`0.1 + 0.2 !== 0.3`) e perda de precisão acima de $2^{53} - 1$.
-- No domínio, `Money` encapsula `Decimal` (`decimal.js`) e `currency` ISO-4217, sempre serializando/recebendo `amount` como string decimal com escala fixa de 2 casas (`toFixed(2)`), rejeitando `number`, `NaN`, `Infinity`, notação científica, strings vazias, mais de 2 casas decimais e valores negativos nos contratos de entrada.
-- Na persistência (`src/infrastructure/persistence/mikroorm/types/numeric-decimal.type.ts`), `NumericDecimalType` estende `Type<string, string>` do MikroORM e força colunas `numeric(19,2)` a entrarem e saírem como `string` validada via `Decimal.toFixed(2)`. Nunca há conversão intermediária para `number`.
-
-### Por que MikroORM v7 com entidades separadas do domínio
-- **Trade-off escolhido:** manter *schemas* de persistência (`EntitySchema` em `src/infrastructure/persistence/mikroorm/schemas/`) completamente desacoplados das classes de domínio, ligados por mappers explícitos (`*.mapper.ts`).
-- **Motivo:** evita poluir o domínio com decorators de ORM, impede que proxies/Identity Map alterem campos encapsulados fora das regras de transição e mantém `rehydrate()` previsível.
-- **Controle transacional explícito:** toda operação financeira usa `EntityManager.transactional()` em `MikroOrmTransactionRunner`, criando instâncias dos repositórios ligadas exclusivamente ao `txEm` daquela transação SQL.
-
----
-
-## 3. Estratégia de Concorrência (`walletId`, Pessimistic Locking e Ordem Canônica)
-
-### Por que Pessimistic Locking (`SELECT ... FOR UPDATE`) sobre Optimistic Locking
-- Para apostas em **hot wallets** (múltiplas instâncias disputando a mesma carteira simultaneamente), optimistic locking por `version` gera alta taxa de abort/retry sob contenção e desperdiça trabalho já calculado (validação de referência, criação de ledger e outbox) antes do `UPDATE ... WHERE version = ?`.
-- Adotamos **pessimistic locking por linha da wallet** (`SELECT ... FROM wallets WHERE id = ? FOR UPDATE` via `LockMode.PESSIMISTIC_WRITE` em `MikroOrmWalletRepository.findByIdForUpdate`):
-  1. **Unidade de concorrência = `walletId`:** carteiras diferentes executam em total paralelismo sem lock global.
-  2. **Sem `read -> calculate -> update` desprotegido:** o saldo só é lido após adquirir o lock exclusivo da linha da wallet até o `COMMIT`/`ROLLBACK`.
-  3. **`version` mantido como trilha de invariante:** inicia em `1` na abertura da wallet e incrementa **somente** quando há débito ou crédito efetivo (não incrementa em `LOSS` ou `REJECTED`).
-  4. **Proteção contra travamento indefinido:** `mikro-orm.config.ts` configura `lock_timeout = 3000ms` (`DB_LOCK_TIMEOUT_MS`) e `statement_timeout = 10000ms` (`DB_STATEMENT_TIMEOUT_MS`). Quando ocorre `55P03` (`lock_timeout`), `40P01` (`deadlock_detected`) ou `40001` (`serialization_failure`), `MikroOrmTransactionRunner` contabiliza `wagering_lock_conflicts_total{sql_state}` e converte em `TransientInfrastructureError` (`503` no HTTP; retry com backoff no SQS).
-
-### Ordem Canônica de Locks (Prevenção de Deadlocks)
-- Em `ReprocessPendingReferenceUseCase`, existe risco de deadlock se o worker travar `wager_transactions` antes de `wallets`, enquanto `ProcessWagerTransactionUseCase` trava `wallets` antes de salvar `wager_transactions`.
-- Para eliminar ciclos no grafo de espera, o worker segue a **ordem canônica global**:
-  1. Leitura leve sem lock (`findById`) para descobrir `walletId`;
-  2. `wallets.findByIdForUpdate(walletId)`;
-  3. `wagerTransactions.findByIdForUpdate(txId)` e rechecagem do estado `PENDING_REFERENCE`.
+1. [Introdução e Objetivos (Introduction and Goals)](#1-introdução-e-objetivos)
+2. [Restrições Arquiteturais (Architecture Constraints)](#2-restrições-arquiteturais)
+3. [Contexto e Escopo (Context and Scope)](#3-contexto-e-escopo)
+4. [Estratégia da Solução (Solution Strategy)](#4-estratégia-da-solução)
+5. [Visão de Blocos de Construção (Building Block View)](#5-visão-de-blocos-de-construção)
+6. [Visão em Tempo de Execução (Runtime View)](#6-visão-em-tempo-de-execução)
+7. [Visão de Implantação (Deployment View)](#7-visão-de-implantação)
+8. [Conceitos Transversais (Cross-cutting Concepts)](#8-conceitos-transversais)
+9. [Decisões Arquiteturais (Architecture Decisions)](#9-decisões-arquiteturais)
+10. [Requisitos de Qualidade (Quality Requirements)](#10-requisitos-de-qualidade)
+11. [Riscos e Dívidas Técnicas (Risks and Technical Debts)](#11-riscos-e-dívidas-técnicas)
+12. [Glossário (Glossary)](#12-glossário)
 
 ---
 
-## 4. Idempotência Persistente, JSON Canônico e Máquina de Estados
+## 1. Introdução e Objetivos
 
-### Fluxo de Idempotência em `ProcessWagerTransactionUseCase`
-Nenhum cache em memória é usado para idempotência. Toda garantia reside nas constraints do PostgreSQL:
-1. O cliente/provedor envia `Idempotency-Key` (obrigatório no HTTP; default `{providerId}:{externalTransactionId}` no SQS se omitido no payload).
-2. `computePayloadHash` (`src/domain/shared/canonical-hash.ts`) normaliza o subconjunto de campos de negócio (`providerId`, `externalTransactionId`, `playerId`, `walletId`, `roundId`, `gameId`, `kind`, `money` normalizado via `Money.fromProps`, `referenceExternalTransactionId ?? null`), ordena todas as chaves lexicograficamente de forma recursiva e gera o digest **SHA-256 hex (64 chars)**. Metadados de transporte (`Idempotency-Key`, `correlationId`, `messageId`, `occurredAt`) ficam fora do hash.
-3. Dentro da transação SQL:
-   - Se vier via SQS (`inboxContext`), executa `INSERT INTO inbox_messages ... ON CONFLICT (consumer_name, message_id) DO NOTHING`. Se já existe com `payload_hash` diferente, retorna `conflict`. Se já foi processado (`processed_at IS NOT NULL`), retorna replay imediato da transação associada.
-   - Executa `INSERT INTO wager_transactions ... ON CONFLICT DO NOTHING` (`MikroOrmWagerTransactionRepository.insertIfAbsent`) protegido por `uq_wager_tx_idempotency_key` e `uq_wager_tx_provider_external_id`.
-   - Se já existir registro:
-     - `payloadHash` diferente -> retorna `conflict` (`409 Conflict` no HTTP, DLQ no SQS);
-     - `payloadHash` igual -> retorna `replay` com o `status`, `failureCode` e `balanceAfterSnapshot` observados no processamento original (`idempotentReplay: true`).
-   - Se a inserção for nova, adquire lock `FOR UPDATE` da wallet e liquida via `settleTransactionAgainstWallet`.
+### 1.1 Visão Geral dos Requisitos
 
-### Máquina de Estados de `WagerTransaction`
+O **Distributed Wagering Processor** processa operações financeiras enviadas por múltiplos provedores de jogos em um ambiente distribuído com entrega **at-least-once**, múltiplas instâncias paralelas e possíveis entregas duplicadas ou fora de ordem.
+
+Principais capacidades do sistema:
+
+- **Gestão de Wallets:** criação idempotente por `(playerId, currency)` com transação interna `OPENING` opcional e consulta paginada por cursor opaco ao ledger imutável.
+- **Processamento de Apostas (`BET`, `WIN`, `LOSS`, `REFUND`, `ROLLBACK`):** execução síncrona via API HTTP (`POST /wagering/transactions`) e assíncrona via AWS SQS FIFO (`wager-transactions.fifo`), compartilhando exatamente o mesmo caso de uso (`ProcessWagerTransactionUseCase`).
+- **Resiliência a Ordem e Duplicidade:** idempotência persistente baseada em `Idempotency-Key` + `payloadHash` canônico (HTTP/SQS), inbox persistente no consumidor SQS e reprocessamento agendado com backoff exponencial para transações `PENDING_REFERENCE`.
+- **Consistência e Auditoria:** ledger estritamente *append-only* (`wallet_ledger_entries`), reconciliação explícita entre saldo materializado e soma reconstruída do ledger (`POST /wallets/:walletId/reconciliation`) e publicação garantida via **Transactional Outbox**.
+
+### 1.2 Metas de Qualidade (Top Quality Goals)
+
+| Prioridade | Meta de Qualidade | Descrição Mensurável |
+| --- | --- | --- |
+| 1 | **Correção Financeira** | Zero erros de precisão decimal (`numeric(19,2)` + `decimal.js`), saldo nunca negativo, `wallet.balance === soma(ledger)` em 100% das wallets após qualquer cenário de corrida ou falha. |
+| 2 | **Segurança sob Concorrência** | Zero *lost updates*, zero débitos/créditos duplicados com ≥ 3 instâncias simultâneas disputando a mesma wallet (cenário `2×80` sobre saldo `100` → exatamente 1 `PROCESSED` e 1 `REJECTED`). |
+| 3 | **Idempotência Determinística** | Replays idênticos retornam o snapshot original (`idempotentReplay: true`); reuso da chave com payload divergente resulta em conflito explícito (`409` no HTTP / DLQ no SQS). |
+| 4 | **Confiabilidade Assíncrona (Crash Recovery)** | Nenhum evento confirmado perdido (Transactional Outbox com `FOR UPDATE SKIP LOCKED`), nenhum `ack` no SQS antes de `COMMIT`, shutdown gracioso em `SIGTERM`. |
+| 5 | **Observabilidade e Operabilidade** | Logs JSON com `AsyncLocalStorage` e redação automática de valores financeiros, métricas Prometheus (`/metrics`) e probes `/health/live` + `/health/ready`. |
+
+### 1.3 Stakeholders
+
+| Stakeholder | Preocupações Principais |
+| --- | --- |
+| **Provedores de Jogos** | Semântica HTTP clara (`200`, `202`, `400`, `409`, `422`, `503`), códigos `FailureCode` acionáveis, garantia de idempotência segura para retries. |
+| **Plataforma / Downstream Consumers** | Eventos versionados e confiáveis em `wager-events.fifo` (`WagerTransactionProcessed`, `WagerTransactionRejected`, `WalletBalanceChanged`, `WagerTransactionPendingReference`). |
+| **Time de Engenharia & Arquitetura** | Clean Architecture testável, fronteiras explícitas verificadas por teste automatizado, código TypeScript estrito sem `any`. |
+| **SRE / Operações & Auditoria** | Imutabilidade do ledger garantida no PostgreSQL, reconciliação auditável sem correção silenciosa, métricas de lock/outbox/DLQ e runbooks de infraestrutura. |
+
+---
+
+## 2. Restrições Arquiteturais
+
+### 2.1 Restrições Invioláveis de Negócio e Dados
+
+| ID | Restrição | Mecanismo de Garantia |
+| --- | --- | --- |
+| **R1** | Nunca usar `number`, `float` ou `double` para dinheiro | `Money` encapsula `decimal.js`; contratos usam string fixa de 2 casas (`"25.00"`); PostgreSQL usa `numeric(19,2)` via `NumericDecimalType`. |
+| **R2** | Nunca usar cache em memória para idempotência | Constraints `UNIQUE (idempotency_key)`, `UNIQUE (provider_id, external_transaction_id)` e `UNIQUE (consumer_name, message_id)` no PostgreSQL. |
+| **R3** | Nunca depender apenas de SQS FIFO para consistência | O broker é tratado como otimização; todas as invariantes residem nas transações e constraints SQL. |
+| **R4** | Nunca publicar eventos antes do `COMMIT` financeiro | Eventos gravados em `outbox_messages` dentro da mesma transação SQL e drenados assincronamente. |
+| **R5** | Ledger estritamente imutável (*append-only*) | `WalletLedgerEntry` sem métodos mutáveis + trigger `trg_wallet_ledger_entries_immutable` (`BEFORE UPDATE OR DELETE`, SQLSTATE `23514`). |
+| **R6** | Proibido lock global entre wallets | Unidade de concorrência é `walletId` via row lock `SELECT ... FROM wallets WHERE id = ? FOR UPDATE`. |
+| **R7** | Proibido `read → calculate → update` sem lock | Toda leitura de saldo para mutação passa por `findByIdForUpdate`. |
+| **R8** | Correção obrigatória com ≥ 3 instâncias simultâneas | Sem estado mutável em memória compartilhado entre requisições; `app1..app3` em Docker Compose e testes multi-processo. |
+| **R9** | Garantias aplicadas diretamente no schema SQL | `CHECK`, `UNIQUE`, índices parciais e trigger validados por `scripts/verify-constraints.sql`. |
+
+### 2.2 Restrições Técnicas e de Stack
+
+| Categoria | Restrição |
+| --- | --- |
+| **Runtime & Linguagem** | Bun `1.x` (`1.2+` em container), TypeScript em modo estrito (`strict`, `noImplicitAny`, `exactOptionalPropertyTypes`, `noUncheckedIndexedAccess`, zero `any`). |
+| **Framework & ORM** | NestJS `12` (`@nestjs/platform-express`), PostgreSQL `16`, MikroORM `7` (`EntityManager.transactional()` e `LockMode.PESSIMISTIC_WRITE`). |
+| **Mensageria** | AWS SQS FIFO via `@aws-sdk/client-sqs` contra LocalStack `3.8`. |
+| **Regra de Dependência** | `src/domain/` não importa NestJS, MikroORM, `pg`, `@aws-sdk/*` nem camadas externas; `src/application/` importa apenas `domain/` e `application/` (validado por `test/unit/architecture-dependencies.spec.ts`). |
+| **Simplicidade** | Sem CQRS completo, sem event sourcing, sem `BaseRepository<T>`, sem interfaces para classes internas de implementação única. |
+
+---
+
+## 3. Contexto e Escopo
+
+### 3.1 Contexto de Negócio
+
+O sistema atua como núcleo contábil de apostas entre os **Provedores de Jogos** (emissores de débitos, créditos e reversões), os **Sistemas de Plataforma/Backoffice** (abertura de wallets, consultas de saldo/extrato e reconciliação) e os **Consumidores Downstream** (analytics, antifraude, notificações em tempo real).
+
+```text
++-----------------------+       HTTP REST (JSON)        +-----------------------------------+
+|  Plataforma / Admin   | ----------------------------> |                                   |
++-----------------------+                               |                                   |
+                                                        |   Distributed Wagering Processor  |
++-----------------------+   HTTP POST / SQS FIFO        |   (Cluster stateless app1..app3)  |
+|  Provedores de Jogos  | ----------------------------> |                                   |
++-----------------------+                               |  - Ledger & Saldo Materializado   |
+                                                        |  - Idempotencia & Outbox          |
++-----------------------+     SQS FIFO (wager-events)   |                                   |
+| Consumidores Eventos  | <---------------------------- |                                   |
++-----------------------+                               +-----------------------------------+
+                                                                   |               |
++-----------------------+   HTTP GET /metrics & /health            v               v
+|  Prometheus / Probes  | ---------------------------->       PostgreSQL 16    SQS / LocalStack
++-----------------------+
+```
+
+### 3.2 Contexto Técnico e Interfaces Externas
+
+| Interface | Protocolo / Tecnologia | Direção | Descrição |
+| --- | --- | --- | --- |
+| **API HTTP de Wallets e Transações** | HTTP/1.1 JSON (porta `3000` interna; `3001..3003` no Compose) | Entrada | Endpoints REST de criação/consulta/reconciliação de wallets e submissão/consulta de transações com `Idempotency-Key` e `X-Correlation-Id`. |
+| **API HTTP Operacional (`@Public()`)** | HTTP/1.1 JSON & Prometheus text | Entrada | `/health/live`, `/health/ready` e `/metrics`. |
+| **Fila de Entrada SQS FIFO** | AWS SQS (`wager-transactions.fifo`) | Entrada | Recebe envelopes `WagerTransactionRequested` com long polling (`20s`) e redrive (`maxReceiveCount=5`) para `wager-transactions-dlq.fifo`. |
+| **Fila de Eventos SQS FIFO** | AWS SQS (`wager-events.fifo`) | Saída | Publicação at-least-once dos eventos de integração gravados na outbox, particionada por `MessageGroupId = aggregateId`. |
+| **Dead Letter Queue** | AWS SQS (`wager-transactions-dlq.fifo`) | Saída | Recebe mensagens permanentes (`PermanentMessageError`, `IDEMPOTENCY_CONFLICT`, `kind=OPENING`, JSON inválido) ou transitórias após exceder retries. |
+| **Banco Relacional** | PostgreSQL `16` via `pg` / MikroORM | Persistência | Armazena `wallets`, `wager_transactions`, `wallet_ledger_entries`, `inbox_messages` e `outbox_messages`. |
+
+---
+
+## 4. Estratégia da Solução
+
+| Dimensão | Estratégia Adotada |
+| --- | --- |
+| **Arquitetura Interna** | Clean Architecture pragmática em 4 camadas (`domain`, `application`, `infrastructure`, `interfaces/http`), com entidades encapsuladas (`private constructor` + factories estáticas + `rehydrate`). |
+| **Precisão Monetária** | Value Object `Money` (`decimal.js`, escala fixa `2`) combinado com coluna SQL `numeric(19,2)` e `NumericDecimalType` customizado do MikroORM operando exclusivamente em `string`. |
+| **Concorrência** | **Pessimistic row locking** por `walletId` (`SELECT ... FOR UPDATE` via `LockMode.PESSIMISTIC_WRITE`) com `lock_timeout = 3000ms` e ordem canônica de locks (`wallets` antes de `wager_transactions`). |
+| **Idempotência & Deduplicação** | `INSERT ... ON CONFLICT DO NOTHING` em `wager_transactions` (`uq_wager_tx_idempotency_key` e `uq_wager_tx_provider_external_id`) + `inbox_messages` (`uq_inbox_consumer_message`), comparando `payloadHash` SHA-256 sobre JSON canônico recursivamente ordenado. |
+| **Consistência Saldo × Ledger** | Toda mutação de saldo é executada via `Wallet.debit()` / `Wallet.credit()` que retorna o delta necessário para `WalletLedgerEntry.create(...)`, persistidos na mesma transação SQL e protegidos por `CHECK` aritmético e trigger imutável. |
+| **Eventos & Confiabilidade** | Padrão **Transactional Outbox**: eventos (`IntegrationEvent` e 4 subclasses) são gravados em `outbox_messages` na mesma transação SQL da operação e drenados por `OutboxPublisherWorker` usando `FOR UPDATE SKIP LOCKED` com backoff exponencial + equal jitter. |
+| **Referências Fora de Ordem** | Transações dependentes (`REFUND`, `ROLLBACK` ou `WIN` com referência ausente) entram em `PENDING_REFERENCE` (`202 Accepted` no HTTP) e são reprocessadas pelo `PendingReferenceWorker` com backoff exponencial até `8` tentativas ou TTL de `24h`. |
+| **Modularidade Operacional** | Um único binário/imagem pode rodar como nó completo (`HTTP + 3 workers`) ou especializado via flags de ambiente (`HTTP_SERVER_ENABLED`, `SQS_CONSUMER_ENABLED`, `OUTBOX_PUBLISHER_ENABLED`, `PENDING_REF_WORKER_ENABLED`). |
+
+---
+
+## 5. Visão de Blocos de Construção
+
+### 5.1 Nível 1 — Caixa Branca do Sistema e Regra de Dependência
+
+```text
++-------------------------------------------------------------------------+
+|                        src/interfaces/http/                             |
+| Controllers | Validation Pipes | CorrelationIdMiddleware | AuthGuard    |
+| GlobalExceptionFilter                                                   |
++-----------------------------------+-------------------------------------+
+                                    | depende de
+                                    v
++-----------------------------------+-------------------------------------+
+|                        src/application/                                 |
+| Use Cases (1 classe = 1 execute) | DTOs | settleTransactionAgainstWallet|
+| Ports (10 interfaces de fronteira externa)                              |
++-----------------------------------+-------------------------------------+
+                                    ^ implementa portas
+                                    |
++-----------------------------------+-------------------------------------+
+|                        src/infrastructure/                              |
+| MikroORM Schemas/Mappers/Repos/Migrations | SQS Consumer & Publisher    |
+| Outbox & PendingReference Workers | Observability (ALS + Prometheus)    |
+| ReadinessProbeService | NoopProviderIdentityAdapter                     |
++-------------------------------------------------------------------------+
+                                    |
+              (todas as camadas externas conhecem o domínio;
+               o domínio não conhece nenhuma camada externa)
+                                    v
++-------------------------------------------------------------------------+
+|                          src/domain/                                    |
+| Money | Wallet | WagerTransaction | WalletLedgerEntry                   |
+| InboxMessage | OutboxMessage | IntegrationEvent (4 subclasses)          |
+| FailureCode | Domain Errors | canonicalJson & computePayloadHash        |
++-------------------------------------------------------------------------+
+```
+
+### 5.2 Nível 2 — Blocos por Camada
+
+#### `src/domain/` (Núcleo Puro)
+- **`wallet/`**: `Money` (imutável, multi-moeda, validação estrita de string decimal), `Wallet` (`open`, `rehydrate`, `debit`, `credit`, `version` incrementado apenas quando o saldo muda) e `WalletLedgerEntry` (estruturalmente imutável, valida aritmética `balanceBefore ± amount === balanceAfter`).
+- **`wagering/`**: `WagerTransaction` (máquina de estados explícita, `createOpening`, `create`, `rehydrate`, `markProcessed`, `markPendingReference`, `reject`, `fail`) e `FailureCode` (11 códigos estáveis de falha).
+- **`messaging/`**: `InboxMessage` (`receive`, `markProcessed`, `rehydrate`) e `OutboxMessage` (`enqueue`, `markPublished`, `scheduleRetry`, `isDue`, `rehydrate`).
+- **`events/`**: `IntegrationEvent<T>` (abstrata) e subclasses `WagerTransactionProcessed`, `WagerTransactionRejected`, `WalletBalanceChanged`, `WagerTransactionPendingReference`.
+- **`shared/`**: `canonicalizeJson` + `computePayloadHash` (SHA-256 hex 64 chars) e hierarquia de erros de domínio (`DomainError`, `InvalidMoneyError`, `CurrencyMismatchError`, `InsufficientFundsError`, `InvalidTransactionOperationError`, etc.).
+
+#### `src/application/` (Orquestração e Portas)
+- **Portas (`ports/` — apenas fronteiras externas):**
+  `WalletRepository`, `WagerTransactionRepository`, `LedgerRepository`, `InboxRepository`, `OutboxRepository`, `TransactionRunner`, `MessagePublisher`, `Clock`, `IdGenerator`, `ProviderIdentityPort`.
+- **Casos de Uso (`use-cases/` — 1 classe = 1 método `execute`):**
+  - `CreateWalletUseCase`: abre wallet e, se `initialBalance > 0`, cria transação `OPENING` + lançamento `CREDIT` + eventos outbox (`WagerTransactionProcessed`, `WalletBalanceChanged`) na mesma transação.
+  - `GetWalletUseCase`, `GetWalletLedgerUseCase`, `GetWagerTransactionUseCase`: consultas sem mutação de estado; paginação de ledger por cursor opaco base64url `(createdAt, id)`.
+  - `ReconcileWalletUseCase`: adquire `findByIdForUpdate(walletId)`, reconstrói o saldo a partir de todas as entradas do ledger e retorna `{ storedBalance, calculatedBalance, difference, consistent, checkedEntries }` sem autocorreção silenciosa.
+  - `ProcessWagerTransactionUseCase`: caso de uso central compartilhado entre HTTP e SQS (`processed | rejected | pendingReference | replay | conflict`), delegando regras de liquidação por `kind` ao helper `settleTransactionAgainstWallet`.
+  - `ReprocessPendingReferenceUseCase`: reavalia transações `PENDING_REFERENCE` respeitando ordem canônica de locks e expirando para `REJECTED (REFERENCE_NOT_FOUND)` após atingir limite de tentativas ou TTL.
+  - `PublishOutboxBatchUseCase`: reivindica lote com `FOR UPDATE SKIP LOCKED`, publica via `MessagePublisher` e grava `published_at` ou agenda retry com backoff.
+
+#### `src/infrastructure/` (Adaptadores e Workers)
+- **`persistence/mikroorm/`**:
+  - `NumericDecimalType`: `Type<string, string>` garantindo ida/volta exata de `numeric(19,2)` sem `number`.
+  - `schemas/`, `mappers/` e `repositories/`: mapeamento desacoplado das entidades de domínio.
+  - `MikroOrmTransactionRunner`: gerencia `orm.em.transactional()`, intercepta SQLSTATEs transitórios e contabiliza conflitos de lock (`55P03`, `40P01`, `40001`).
+  - `migrations/`: 4 migrations versionadas e reversíveis (`up`/`down`).
+- **`messaging/`**:
+  - `SqsWagerConsumerWorker`: long polling SQS FIFO, controle de concorrência (`SQS_CONSUMER_CONCURRENCY`), `SqsMessageParser`, classificação erro permanente/transitório/negócio, redrive/DLQ e drenagem em `SIGTERM`.
+  - `OutboxPublisherWorker` & `SqsOutboxPublisherAdapter`: loop de publicação com `SKIP LOCKED` e envio FIFO particionado por `aggregateId`.
+  - `PendingReferenceWorker`: loop de varredura sobre o índice parcial `idx_wager_tx_pending_reference`.
+- **`observability/`, `health/`, `auth/`, `config/`**: `StructuredLoggerService`, `log-context.ts` (`AsyncLocalStorage`), `MetricsService` (`prom-client`), `ReadinessProbeService`, `NoopProviderIdentityAdapter`, `loadMessagingConfig`.
+
+#### `src/interfaces/http/` (Adaptador Primário REST)
+- **Controllers:** `WalletsController`, `WageringController`, `HealthController` (`@Public()`), `MetricsController` (`@Public()`).
+- **Cross-cutting HTTP:** `CorrelationIdMiddleware`, `ProviderAuthGuard` (`APP_GUARD`), `GlobalExceptionFilter` (`APP_FILTER`), pipes de validação (`http-contracts.ts`).
+
+---
+
+## 6. Visão em Tempo de Execução
+
+### 6.1 Fluxo 1 — Submissão Síncrona via HTTP (`POST /wagering/transactions`)
+
+```text
+Provedor            HTTP Controller      ProcessWagerTxUseCase     PostgreSQL (tx SQL)
+   |                       |                       |                       |
+   |-- POST + Idemp-Key -->|                       |                       |
+   |   (CorrelationId +    |-- valida DTO/Money    |                       |
+   |    AuthGuard)         |-- execute() --------->|                       |
+   |                       |                       |-- BEGIN ------------->|
+   |                       |                       |-- INSERT ON CONFLICT->| (uq_idempotency_key / uq_provider_ext)
+   |                       |                       |   [se ja existe:      |
+   |                       |                       |    hash!= -> conflict |
+   |                       |                       |    hash== -> replay]  |
+   |                       |                       |-- SELECT wallets      |
+   |                       |                       |   WHERE id=? FOR UPD->| (row lock exclusivo na wallet)
+   |                       |                       |-- settle rules/ref -->| (Wallet + Ledger + Outbox)
+   |                       |                       |-- COMMIT ------------>|
+   |<-- 200/202/409/422 ---|<-- resultado tipado --|                       |
+```
+
+### 6.2 Fluxo 2 — Consumo Assíncrono via SQS FIFO (`SqsWagerConsumerWorker`)
+
+```text
+SQS FIFO             SqsWagerConsumer     ProcessWagerTxUseCase      PostgreSQL         SQS DLQ
+   |                        |                       |                    |                 |
+   |-- ReceiveMessage ----->|                       |                    |                 |
+   |                        |-- SqsMessageParser    |                    |                 |
+   |                        |   [invalido/OPENING]->|--------------------|---------------->| send + DeleteMessage
+   |                        |-- execute(inboxCtx) ->|-- BEGIN ---------->|                 |
+   |                        |                       |-- INSERT inbox --->| (ON CONFLICT DO NOTHING)
+   |                        |                       |-- WagerTx + Lock ->|                 |
+   |                        |                       |-- COMMIT --------->|                 |
+   |  [processed/rejected/  |                       |                    |                 |
+   |   pendingRef/replay]   |                       |                    |                 |
+   |<-- DeleteMessage ------|<-- ack APOS COMMIT ---|                    |                 |
+   |                        |                       |                    |                 |
+   |  [conflict]            |-----------------------|--------------------|---------------->| DLQ + DeleteMessage
+   |  [TransientInfraError] |-- maxReceive? --------|--------------------|---------------->| se >=5: DLQ + Delete
+   |<-- ChangeVisibility ---|<-- backoff + jitter --|  (senao: retry)    |                 |
+```
+
+### 6.3 Fluxo 3 — Publicação Confiável via Outbox (`OutboxPublisherWorker`)
+
+1. Instâncias `app1`, `app2`, `app3` executam `PublishOutboxBatchUseCase.execute()` periodicamente (`OUTBOX_POLL_INTERVAL_MS=500ms`).
+2. Dentro de uma transação SQL, o repositório executa `SELECT ... FROM outbox_messages WHERE published_at IS NULL AND next_attempt_at <= :now ORDER BY next_attempt_at ASC, occurred_at ASC, id ASC LIMIT :batch FOR UPDATE SKIP LOCKED`.
+3. Cada linha travada garante exclusividade temporária para aquela instância sem bloquear outros publishers sobre as demais linhas.
+4. Para cada item do lote, `SqsOutboxPublisherAdapter.publish()` envia para `wager-events.fifo` com `MessageGroupId = aggregateId` e `MessageDeduplicationId = outbox.id`.
+5. Se enviado com sucesso, grava `published_at = now`. Em erro de broker, incrementa `attempts`, agenda backoff exponencial com equal jitter (`500ms`..`300s`) e **aborta o restante do lote** (`abortedEarly: true`) para liberar os locks rapidamente antes do `statement_timeout`.
+6. **Crash recovery:** se o processo morrer após o `send()` no SQS e antes do `COMMIT`, o rollback automático libera as linhas e outra instância republica o evento (**at-least-once**; consumidores dedupam por `eventId` / `MessageDeduplicationId`).
+
+### 6.4 Fluxo 4 — Referências Fora de Ordem (`PendingReferenceWorker`) com Ordem Canônica de Locks
+
+Quando `REFUND`, `ROLLBACK` (ou `WIN` com `referenceExternalTransactionId`) chega antes da transação referenciada ser concluída, ela é gravada como `PENDING_REFERENCE` com evento `WagerTransactionPendingReference` e resposta HTTP `202 Accepted`.
+
+Para evitar deadlock entre `ProcessWagerTransactionUseCase` (que trava `wallets` -> `wager_transactions`) e o worker de reprocessamento:
+
+1. `PendingReferenceWorker` busca até `50` IDs vencidos usando o índice parcial `idx_wager_tx_pending_reference`.
+2. Para cada item, `ReprocessPendingReferenceUseCase` lê o registro **sem lock** para descobrir `walletId`.
+3. Abre a transação adquirindo locks na **ordem canônica global**:
+   - `wallets.findByIdForUpdate(walletId)` primeiro;
+   - `wagerTransactions.findByIdForUpdate(txId)` segundo.
+4. Recheca se o status ainda é `PENDING_REFERENCE` (protege contra execução paralela entre instâncias).
+5. Se a referência agora existir e estiver elegível, liquida (`PROCESSED` ou `REJECTED`). Caso contrário, se excedeu `PENDING_REF_MAX_ATTEMPTS = 8` ou `PENDING_REF_TTL_HOURS = 24`, transiciona para `REJECTED` com `FailureCode.ReferenceNotFound` e enfileira `WagerTransactionRejected`. Caso contrário, agenda `nextAttemptAt = now + min(3600s, baseDelayMs * 2^attempt)`.
+
+### 6.5 Fluxo 5 — Abertura de Wallet e Reconciliação
+
+- **Abertura (`POST /wallets`):** valida `playerId` e `initialBalance`. Em transação única, persiste `wallets` (tratando `uq_wallets_player_currency` como `409 Conflict`). Se `initialBalance > 0`, cria `WagerTransaction.createOpening(...)` (`PROCESSED`), `WalletLedgerEntry.create(..., CREDIT)` e eventos `WagerTransactionProcessed` + `WalletBalanceChanged` na outbox.
+- **Reconciliação (`POST /wallets/:walletId/reconciliation`):** adquire `findByIdForUpdate(walletId)` para obter leitura pontual consistente entre saldo materializado e ledger, calcula `sum(CREDIT) - sum(DEBIT)` sobre todas as entradas, registra métricas (`wagering_reconciliation_runs_total` e `wagering_reconciliation_divergences_total`) e loga divergência sem expor saldos nem corrigir o saldo automaticamente.
+
+---
+
+## 7. Visão de Implantação
+
+No ambiente containerizado (`docker-compose.yml`), o sistema sobe um cluster de **3 instâncias idênticas e stateless** atrás de portas locais distintas, compartilhando PostgreSQL 16 e LocalStack 3.8 (SQS FIFO):
+
+```text
++---------------------------------------------------------------------------------+
+|                              Docker Compose Network                             |
+|                                                                                 |
+|   +-----------------+     +-----------------+     +-----------------+           |
+|   |   app1 (:3001)  |     |   app2 (:3002)  |     |   app3 (:3003)  |           |
+|   | HTTP + Workers  |     | HTTP + Workers  |     | HTTP + Workers  |           |
+|   +--------+--------+     +--------+--------+     +--------+--------+           |
+|            |                       |                       |                    |
+|            +-----------------------+-----------------------+                    |
+|                                    |                                            |
+|                   +----------------+----------------+                           |
+|                   |                                 |                           |
+|                   v                                 v                           |
+|   +-------------------------------+     +-----------------------------------+   |
+|   |        postgres:16-alpine     |     |      localstack/localstack:3.8    |   |
+|   |   (:5432, volume pgdata)      |     |   (:4566, SQS FIFO + init-sqs.sh) |   |
+|   +---------------+---------------+     +-----------------------------------+   |
+|                   ^                                                             |
+|                   | (depends_on: service_completed_successfully)                |
+|   +---------------+---------------+                                             |
+|   |      migrator (one-shot)      |                                             |
+|   |  bun run migration:up (01..04)|                                             |
+|   +-------------------------------+                                             |
++---------------------------------------------------------------------------------+
+```
+
+Além do modo combinado (`app1..app3`), o bootstrap (`src/main.ts`) permite separar planos de execução em produção usando as flags `HTTP_SERVER_ENABLED`, `SQS_CONSUMER_ENABLED`, `OUTBOX_PUBLISHER_ENABLED` e `PENDING_REF_WORKER_ENABLED` (usando `NestFactory.createApplicationContext` quando HTTP está desativado).
+
+> **Especificação detalhada de containers, imagem Bun, pool de conexões, filas SQS, variáveis de ambiente e runbooks operacionais:** consulte [`doc/INFRASTRUCTURE.md`](./doc/INFRASTRUCTURE.md).
+
+---
+
+## 8. Conceitos Transversais
+
+### 8.1 Modelagem Monetária (`Money`, `decimal.js` e `NumericDecimalType`)
+- `Money` encapsula `Decimal` (`decimal.js`) + `currency` ISO-4217 (`^[A-Z]{3}$`).
+- Rejeita `number`, `NaN`, `Infinity`, notação científica (`1e2`), strings vazias, mais de 2 casas decimais e negativos na entrada.
+- Toda serialização (`toJSON()`, `toString()`) emite string decimal fixa com 2 casas (`"25.00"`).
+- `NumericDecimalType` (`src/infrastructure/persistence/mikroorm/types/numeric-decimal.type.ts`) força colunas `numeric(19,2)` do PostgreSQL a trafegarem exclusivamente como `string` normalizada via `Decimal.toFixed(2)`.
+
+### 8.2 Idempotência Persistente e JSON Canônico (`payloadHash`)
+`computePayloadHash` (`src/domain/shared/canonical-hash.ts`) extrai estritamente os campos de negócio:
+- `providerId`, `externalTransactionId`, `playerId`, `walletId`, `roundId`, `gameId`, `kind`,
+- `money` normalizado via `Money.fromProps(money).toJSON()`,
+- `referenceExternalTransactionId: referenceExternalTransactionId ?? null`.
+
+Metadados de transporte (`Idempotency-Key`, `correlationId`, `messageId`, `occurredAt`) ficam fora do hash. Todas as chaves são ordenadas lexicograficamente de forma recursiva antes de calcular **SHA-256 hex (64 caracteres)**. A mesma chave com `payloadHash` divergente retorna `conflict` (`409 Conflict` no HTTP, DLQ no SQS).
+
+### 8.3 Máquina de Estados de `WagerTransaction` e Taxonomia de `FailureCode`
 
 ```text
            +--> PROCESSED  (terminal)
            |
 PENDING ---+--> REJECTED   (terminal; exige failureCode)
            |
-           +--> FAILED     (terminal; erro permanente de infra/auditavel)
+           +--> FAILED     (terminal; erro permanente auditavel)
            |
            +--> PENDING_REFERENCE --+--> PROCESSED (terminal)
                                     |
@@ -80,9 +352,7 @@ PENDING ---+--> REJECTED   (terminal; exige failureCode)
                                     +--> FAILED    (terminal)
 ```
 
-Qualquer tentativa de transicionar uma transação já em estado terminal lança `InvalidTransactionOperationError`. `OPENING` é estritamente interno (`WagerTransaction.createOpening`), rejeitado na validação de entrada HTTP (`400`) e SQS (`PermanentMessageError` -> DLQ).
-
-### Taxonomia de `FailureCode`
+Transições a partir de estados terminais lançam `InvalidTransactionOperationError`. `OPENING` é estritamente interno (`WagerTransaction.createOpening`) e rejeitado na entrada HTTP (`400`) e SQS (`PermanentMessageError` → DLQ).
 
 | `FailureCode` | Quando ocorre | Ação sugerida ao provedor |
 | --- | --- | --- |
@@ -98,83 +368,122 @@ Qualquer tentativa de transicionar uma transação já em estado terminal lança
 | `PLAYER_MISMATCH` | `playerId` da transação não pertence à `walletId` | Corrigir payload |
 | `INFRASTRUCTURE_PERMANENT_ERROR` | Falha não recuperável registrada no estado `FAILED` | Análise operacional / DLQ |
 
----
+### 8.4 Eventos de Integração
+Classe abstrata `IntegrationEvent<T>` com 4 subclasses versionadas (`version = 1`), carregando apenas `MoneyProps` (strings decimais):
+- `WagerTransactionProcessed`: emitida para qualquer transação aplicada, inclusive `LOSS` e `OPENING`.
+- `WagerTransactionRejected`: emitida quando uma transação transiciona para `REJECTED` com `failureCode`.
+- `WalletBalanceChanged`: emitida **exclusivamente** quando há mudança efetiva de saldo + lançamento no ledger.
+- `WagerTransactionPendingReference`: emitida quando uma transação entra em `PENDING_REFERENCE`.
 
-## 5. Referências Fora de Ordem (`PendingReferenceWorker`)
+### 8.5 Mapeamento de Exceções HTTP (`GlobalExceptionFilter`)
+- `200 OK`: `PROCESSED` (inclui `LOSS` e replays idempotentes de transações `PROCESSED`).
+- `201 Created`: criação de wallet (`POST /wallets`).
+- `202 Accepted`: `PENDING_REFERENCE`.
+- `400 Bad Request`: DTO inválido, `Idempotency-Key` ausente, `Money` inválido, `kind=OPENING`, cursor inválido.
+- `401 Unauthorized` / `403 Forbidden`: falha de autenticação ou divergência de `providerId` no `ProviderAuthGuard`.
+- `404 Not Found`: wallet ou transação não encontrada em `GET`/`reconciliation`.
+- `409 Conflict`: `Idempotency-Key` ou `(providerId, externalTransactionId)` com `payloadHash` divergente, ou wallet duplicada `(playerId, currency)`.
+- `422 Unprocessable Entity`: rejeição de regra de negócio carregando `failureCode`.
+- `503 Service Unavailable`: `TransientInfrastructureError` (`55P03`, `40P01`, `40001`, queda de PostgreSQL/SQS).
 
-Quando `REFUND` ou `ROLLBACK` (ou `WIN` com `referenceExternalTransactionId`) chega antes da transação referenciada ser concluída, ela é persistida em `PENDING_REFERENCE` com evento `WagerTransactionPendingReference` na outbox e resposta `202 Accepted`.
-
-O `PendingReferenceWorker` consulta o índice parcial `idx_wager_tx_pending_reference (status, next_attempt_at) WHERE status = 'PENDING_REFERENCE'` e aplica:
-- **Backoff exponencial determinístico:** `min(3600s, baseDelayMs * 2^attempt)` (default `PENDING_REF_BASE_DELAY_MS=5000ms`, configurável para testes).
-- **Limites combinados:** `PENDING_REF_MAX_ATTEMPTS = 8` tentativas **e** `PENDING_REF_TTL_HOURS = 24` horas.
-- **Justificativa:** 8 tentativas com backoff exponencial cobrem atrasos de milissegundos a minutos em filas congestionadas, enquanto o TTL de 24h evita que transações órfãs fiquem indefinidamente presas em estado não-terminal caso o provedor nunca envie a operação pai. Ao esgotar qualquer dos limites, a transação transiciona para `REJECTED` com `REFERENCE_NOT_FOUND` e publica `WagerTransactionRejected`.
-
----
-
-## 6. Transactional Outbox, Mensageria SQS e Crash Recovery
-
-### Outbox Transacional com `FOR UPDATE SKIP LOCKED`
-- Toda mutação financeira (`wallets`, `wager_transactions`, `wallet_ledger_entries`, `inbox_messages`) e a inserção dos eventos de integração (`outbox_messages`) ocorrem na **mesma transação SQL**. Nenhum evento é enviado ao SQS antes do `COMMIT`.
-- Múltiplas instâncias do `OutboxPublisherWorker` executam `claimPendingBatch` com `FOR UPDATE SKIP LOCKED` ordenado por `(next_attempt_at ASC, occurred_at ASC, id ASC)`, mantendo os row locks durante o envio do lote e marcando `published_at` imediatamente.
-- Em falha de broker: o item afetado recebe `scheduleRetry` (backoff exponencial com equal jitter de `500ms` até `300s`) e o lote é **abortado antecipadamente** (`abortedEarly: true`) para liberar os locks rapidamente dentro do `statement_timeout` do PostgreSQL.
-- **Trade-off consciente:** se o processo morrer após `sqsClient.send` e antes do `COMMIT` que grava `published_at`, outra instância reenviará o evento (**at-least-once**). Consumidores downstream devem deduplicar por `eventId`.
-
-### Consumidor SQS (`SqsWagerConsumerWorker`)
-- Reutiliza exatamente o `ProcessWagerTransactionUseCase`.
-- Classificação explícita de erros:
-  - **Sucesso / Rejeição de negócio / Replay (`processed`, `rejected`, `pendingReference`, `replay`):** já comitados no PostgreSQL -> `DeleteMessage` (ack **somente após commit**).
-  - **Permanente (`PermanentMessageError`, JSON inválido, `kind=OPENING`, `IDEMPOTENCY_CONFLICT`, `DomainError` inesperado):** envia envelope diagnóstico para `wager-transactions-dlq.fifo` com `MessageGroupId` e `MessageDeduplicationId` explícitos e executa `DeleteMessage` na fila principal.
-  - **Transitório (`TransientInfrastructureError`, SQLSTATEs de conexão/lock, timeouts SQS):** não dá ack; reagenda `ChangeMessageVisibility` com backoff exponencial com jitter. Ao atingir `SQS_MAX_RECEIVE_COUNT` (`5`), encaminha para DLQ e dá ack.
-- **Shutdown Gracioso (`SIGTERM`):** interrompe o long polling via `AbortController`, aguarda o término das tarefas em voo até `SHUTDOWN_GRACE_PERIOD_MS` e, se o prazo esgotar, devolve `VisibilityTimeout = 0` das mensagens não concluídas antes de fechar o `MikroORM` e o `SQSClient`.
-
----
-
-## 7. Invariantes no Schema do PostgreSQL
-
-As garantias não dependem apenas do código TypeScript; o schema aplica barreiras finais no banco (`Migration20261128000001` a `000004`):
-- `wallets`: `numeric(19,2)`, `UNIQUE (player_id, currency)`, `CHECK (balance >= 0)`, `CHECK (version >= 1)`, `CHECK (currency ~ '^[A-Z]{3}$')`.
-- `wager_transactions`: `UNIQUE (idempotency_key)`, `UNIQUE (provider_id, external_transaction_id)`, índice parcial único `uq_wager_tx_single_reversal_per_kind ON (reference_transaction_id, kind) WHERE status = 'PROCESSED' AND kind IN ('REFUND', 'ROLLBACK')`, `CHECK`s de consistência temporal (`processed_at` obrigatório em estados terminais e nulo nos não-terminais), `CHECK` de `failure_code` obrigatório quando `REJECTED`, `CHECK` contra auto-referência e índice parcial `idx_wager_tx_pending_reference`.
-- `wallet_ledger_entries`: `UNIQUE (wallet_id, transaction_id)`, `CHECK (amount > 0)`, `CHECK (balance_before >= 0 AND balance_after >= 0)`, `CHECK` aritmético (`balance_after = balance_before ± amount`) e **trigger `trg_wallet_ledger_entries_immutable`** (`BEFORE UPDATE OR DELETE`) lançando SQLSTATE `23514` para impedir mutação ou exclusão de lançamentos.
-- `inbox_messages` & `outbox_messages`: `UNIQUE (consumer_name, message_id)`, `CHECK (payload_hash ~ '^[0-9a-f]{64}$')` e índice parcial `idx_outbox_pending_due WHERE published_at IS NULL`.
-
----
-
-## 8. Autenticação e Ponto de Extensão (`ProviderIdentityPort`)
-
-Conforme a seção 2 do desafio, a autenticação HTTP não recebe pontuação e foi isolada atrás de uma porta explícita:
-- `ProviderAuthGuard` (`APP_GUARD` global) ignora rotas marcadas com `@Public()` (`/health/live`, `/health/ready`, `/metrics`) e delega a validação das demais rotas para `ProviderIdentityPort`.
-- Por padrão, `NoopProviderIdentityAdapter` autoriza a requisição para facilitar testes locais e de concorrência.
+### 8.6 Segurança / Autenticação (`ProviderIdentityPort`)
+- `ProviderAuthGuard` (`APP_GUARD` global) ignora rotas marcadas com `@Public()` (`/health/live`, `/health/ready`, `/metrics`) e delega a autenticação das demais rotas à porta `ProviderIdentityPort`.
+- Por padrão, `NoopProviderIdentityAdapter` autentica requisições locais para viabilizar testes multi-instância sem dependência externa.
+- Quando um `ProviderIdentityPort` real retorna `null`/não autenticado, o guard lança `401 Unauthorized`; quando `identity.providerId` diverge do `providerId` da rota/payload, lança `403 Forbidden (FORBIDDEN_PROVIDER)` (coberto por `test/unit/http-layer.spec.ts`).
 - **Desenho planejado para produção (Keycloak / OIDC):**
   1. Cada provedor recebe um `client_id` confidencial no Keycloak (OAuth2 `client_credentials` ou mTLS).
-  2. Um `OidcProviderIdentityAdapter` implementado em `src/infrastructure/auth/` extrairá o Bearer JWT, validará assinatura RS256/ES256 contra o endpoint JWKS cacheado do realm (`iss`, `aud`, `exp`) e mapeará a claim `azp`/`provider_id` para `ProviderIdentity.providerId`.
-  3. O `ProviderAuthGuard` já implementa a checagem de autorização (`401` quando não autenticado; `403 FORBIDDEN_PROVIDER` quando `identity.providerId` diverge do `providerId` do payload/rota — comportamento coberto em `test/unit/http-layer.spec.ts`).
+  2. Um `OidcProviderIdentityAdapter` em `src/infrastructure/auth/` extrairá o Bearer JWT, validará assinatura RS256/ES256 contra o endpoint JWKS cacheado do realm (`iss`, `aud`, `exp`) e mapeará `azp`/`provider_id` para `ProviderIdentity.providerId`.
+
+### 8.7 Observabilidade (Logs ALS, Redação e Prometheus)
+- **`AsyncLocalStorage` (`src/infrastructure/observability/log-context.ts`):** propaga automaticamente `correlationId`, `messageId`, `transactionId`, `walletId`, `providerId`, `instanceId` e `component` através de HTTP, consumidor SQS e workers em background.
+- **Redação Financeira e de Segredos:** `StructuredLoggerService` sanitiza recursivamente chaves como `amount`, `balance`, `initialBalance`, `storedBalance`, `calculatedBalance`, `difference`, `balanceBefore`, `balanceAfter`, `balanceAfterSnapshot`, `money`, `payload`, `rawBody`, `body`, `authorization`, `password`, `secret`, `secretAccessKey`, `accessKeyId`, `token` e `credentials` para `"[REDACTED]"`.
+- **Métricas (`/metrics`):** `MetricsService` cria `Registry` isolado por instância de aplicação e atualiza `wagering_outbox_pending_messages` e `wagering_outbox_lag_seconds` ao vivo durante o scrape (com timeout de `1s` para não derrubar `/metrics` se o banco oscilar).
 
 ---
 
-## 9. Observabilidade
+## 9. Decisões Arquiteturais
 
-- **Contexto Assíncrono (`AsyncLocalStorage`):** `src/infrastructure/observability/log-context.ts` propaga automaticamente `correlationId`, `messageId`, `transactionId`, `walletId`, `providerId`, `instanceId` e `component` através de HTTP (`CorrelationIdMiddleware`), SQS consumer e workers.
-- **Privacidade Financeira nos Logs:** `StructuredLoggerService` implementa sanitização recursiva (`REDACTED_KEYS`) garantindo que valores monetários (`amount`, `balance`, `storedBalance`, `calculatedBalance`, `difference`, `money`), payloads brutos e credenciais sejam substituídos por `[REDACTED]`.
-- **Prometheus (`/metrics`):** `MetricsService` usa `Registry` isolado por instância de aplicação e coleta métricas de transações por status/origem/tipo, rejeições por `FailureCode`, duplicatas (`idempotency_replay`, `inbox`, `idempotency_conflict`), retries por componente, DLQ por `reason_code`, conflitos de lock PostgreSQL por SQLSTATE, divergências de reconciliação, histogramas de latência e lag da outbox consultado ao vivo no scrape.
+### ADR-01: MikroORM v7 com `EntitySchema` Desacoplado vs Entidades com Decorators no Domínio
+- **Contexto:** o domínio precisa permanecer livre de frameworks e reconstituir estado persistido sem reexecutar invariantes de transição (`rehydrate`).
+- **Decisão:** adotar MikroORM v7 mantendo `EntitySchema`s em `src/infrastructure/persistence/mikroorm/schemas/` completamente separados das classes de `src/domain/`, conectados por mappers explícitos (`*.mapper.ts`) e `NumericDecimalType`.
+- **Consequências:** (+) Domínio 100% puro, testável sem banco e protegido de proxies/Identity Map mutando campos privados; (-) Pequeno boilerplate extra nos mappers ao adicionar novas colunas.
+
+### ADR-02: Pessimistic Locking (`SELECT ... FOR UPDATE`) vs Optimistic Locking por `version`
+- **Contexto:** múltiplas instâncias disputam simultaneamente a mesma wallet (cenários de *hot wallet* como `2×80` sobre `100`).
+- **Decisão:** usar pessimistic row locking (`LockMode.PESSIMISTIC_WRITE`) por `walletId` dentro de `EntityManager.transactional()` com `lock_timeout = 3000ms` e `statement_timeout = 10000ms`, mantendo `wallets.version` como trilha de invariante (incrementada apenas quando o saldo muda).
+- **Consequências:** (+) Serializa exatamente a mesma wallet no PostgreSQL sem desperdiçar validação/cálculo de ledger e outbox antes de abortar no `COMMIT`, permitindo paralelismo total entre wallets distintas; (-) Sob contenção extrema em uma única wallet, transações aguardam fila de lock até `3000ms` antes de falhar como `55P03` (`503 Service Unavailable`).
+
+### ADR-03: Ordem Canônica de Locks no `ReprocessPendingReferenceUseCase`
+- **Contexto:** `ProcessWagerTransactionUseCase` trava `wallets` primeiro e insere/atualiza `wager_transactions` depois. Se o worker de `PENDING_REFERENCE` travasse `wager_transactions` antes de `wallets`, haveria risco de deadlock (`40P01`).
+- **Decisão:** fazer uma leitura leve inicial sem lock para obter `walletId`, adquirir `wallets.findByIdForUpdate(walletId)` primeiro e só então `wagerTransactions.findByIdForUpdate(txId)` revalidando o status.
+- **Consequências:** (+) Elimina ciclos no grafo de espera entre HTTP/SQS e worker; (-) Requer uma leitura adicional sem lock antes da transação de reprocessamento.
+
+### ADR-04: Polling com `FOR UPDATE SKIP LOCKED` na Outbox vs Change Data Capture (CDC)
+- **Contexto:** eventos confirmados precisam ser publicados de forma confiável por múltiplas instâncias concorrentes sem duplicação excessiva nem perda.
+- **Decisão:** `OutboxPublisherWorker` executa polling intervalado (`500ms`) usando `FOR UPDATE SKIP LOCKED` ordenado por `(next_attempt_at ASC, occurred_at ASC, id ASC)`, abortando o lote imediatamente se o broker falhar para liberar locks rápido.
+- **Consequências:** (+) Topologia simples com apenas PostgreSQL + SQS (sem infraestrutura extra de Debezium/Kafka Connect) e escalável horizontalmente entre `app1..app3`; (-) Latência ociosa proporcional ao intervalo de polling (~250ms em média) e carga adicional de leitura no banco primário em escalas muito elevadas.
+
+### ADR-05: Limite Combinado para `PENDING_REFERENCE` (`8` Tentativas / TTL `24h`)
+- **Contexto:** operações `REFUND`/`ROLLBACK` fora de ordem não podem permanecer eternamente em estado não-terminal nem serem rejeitadas prematuramente por atrasos curtos de fila.
+- **Decisão:** backoff exponencial `min(3600s, baseDelayMs * 2^attempt)` (`PENDING_REF_BASE_DELAY_MS=5000ms`) limitado por `PENDING_REF_MAX_ATTEMPTS = 8` e `PENDING_REF_TTL_HOURS = 24`. Ao estourar qualquer limite, a transação vai para `REJECTED` (`REFERENCE_NOT_FOUND`) com evento `WagerTransactionRejected`.
+- **Consequências:** (+) Cobre janelas de atraso de segundos a horas mantendo a fila pendente enxuta no índice parcial; (-) Se um provedor atrasar mais de 24h para enviar a `BET` original, o estorno é encerrado como rejeitado e exige novo envio.
+
+### ADR-06: Autenticação Isolada via `ProviderIdentityPort` (`NoopProviderIdentityAdapter` / OIDC Planejado)
+- **Contexto:** autenticação não compõe pontuação no desafio, mas é necessário isolar a fronteira de segurança sem tabelas artesanais de senha.
+- **Decisão:** implementar `ProviderAuthGuard` global consultando `ProviderIdentityPort` (default `NoopProviderIdentityAdapter`), mantendo `/health/*` e `/metrics` abertos via `@Public()` e documentando o plug-in Keycloak/OIDC.
+- **Consequências:** (+) Facilita testes automatizados e cluster local mantendo contrato real de autorização (`401`/`403`) pronto para receber validação JWKS sem tocar domínio ou casos de uso.
 
 ---
 
-## 10. Teste de Carga (`bun run test:load`) — Metodologia e Status Honesto
+## 10. Requisitos de Qualidade
 
-O script `scripts/load-test.ts` (`bun run test:load`) implementa um gerador de carga reproduzível em duas fases contra 1 ou múltiplas instâncias (`LOAD_TARGET_URLS=http://localhost:3001,http://localhost:3002,http://localhost:3003`):
-1. **Verificação prévia:** valida `/health/ready` e coleta baseline de `/metrics`.
-2. **Fase 1 (`multi-wallet-distributed`):** `N` workers concorrentes (default `24`) distribuídos em `K` wallets (default `20`) durante `10s`, misturando `BET`, `WIN`, `LOSS` e `15%` de replays idempotentes. Mede throughput (RPS) escalável quando não há lock compartilhado.
-3. **Fase 2 (`single-hot-wallet-contention`):** `16` workers concorrentes durante `5s` disputando **a mesma wallet** (`wallets[0]`), forçando serialização via `SELECT ... FOR UPDATE` e expondo latência de fila de lock (`p95`/`p99`) e eventuais `lock_timeout` (`55P03`).
-4. **Coleta pós-carga e invariante final:** calcula deltas de `wagering_lock_conflicts_total`, `wagering_duplicates_detected_total`, `wagering_outbox_pending_messages`, `wagering_outbox_lag_seconds`, percentis `p50/p95/p99/max`, taxa de erro e reconcilia **100%** das wallets via `POST /wallets/:id/reconciliation` exigindo `divergences === 0`.
+### 10.1 Árvore de Qualidade e Cobertura Automatizada
 
-**Nota de transparência sobre ambiente:** no ambiente de geração de código (sandbox sem daemon Docker/PostgreSQL/LocalStack em execução), foram validados com sucesso o build TypeScript estrito (`tsc --noEmit`), os 45 testes unitários (incluindo arquitetura, domínio, casos de uso, HTTP layer, workers e `/metrics`) e o boot da API HTTP. Os testes de integração reais (`test/integration/*`, `test/e2e/*`), `bun run test:concurrency` e a coleta de números reais do `bun run test:load` devem ser executados no ambiente local do avaliador após `docker compose up -d --build`, para não reportar números sintéticos ou fabricados.
+| Categoria | Suíte / Mecanismo | O que Valida |
+| --- | --- | --- |
+| **Arquitetura** | `test/unit/architecture-dependencies.spec.ts` | Garante zero imports proibidos (`@nestjs/*`, `@mikro-orm/*`, `@aws-sdk/*`, `aws-sdk`, `pg`) em `src/domain` e `src/application`. |
+| **Domínio & Casos de Uso** | `test/unit/*.spec.ts` (10 arquivos, 45 testes) | `Money`, invariantes `Wallet`, transições `WagerTransaction`, `FailureCode`, eventos, HTTP layer (`400/401/403/409/422/503`), workers e `/metrics` + ALS redaction. |
+| **Schema & Constraints SQL** | `scripts/verify-constraints.sql` | Tenta violar todas as 17 regras no PostgreSQL real dentro de transação revertida (incluindo trigger imutável do ledger). |
+| **Integração & E2E Reais** | `test/integration/*.spec.ts` & `test/e2e/wagering-api.e2e.spec.ts` | Mapeamento MikroORM `numeric(19,2)`, atomicidade wallet/ledger/inbox/outbox, cenário `2×80` sobre `100`, workers SQS/Outbox/PendingRef e API HTTP real. |
+| **Concorrência & Falhas (8 Cenários)** | `test/integration/concurrency-and-failure.spec.ts` (`bun run test:concurrency`) | (1) 50× mesma aposta paralela; (2) corrida `2×80` sobre `100`; (3) múltiplas wallets em paralelo; (4) ≥ 3 processos reais; (5) worker morto entre `COMMIT` e `ack`; (6) dois publishers simultâneos na outbox; (7) `REFUND`/`ROLLBACK` antes da referência; (8) restart de serviço verificando `wallet.balance === soma(ledger)`. |
+
+### 10.2 Teste de Carga (`bun run test:load`) — Metodologia e Status Honesto
+
+O script `scripts/load-test.ts` executa experimento reproduzível contra 1 ou múltiplas instâncias (`LOAD_TARGET_URLS=http://localhost:3001,http://localhost:3002,http://localhost:3003`):
+
+1. **Baseline:** valida `/health/ready` e captura snapshot inicial de `/metrics`.
+2. **Fase 1 (`multi-wallet-distributed`):** `24` workers concorrentes distribuídos em `20` wallets durante `10s` (`BET`, `WIN`, `LOSS` + `15%` de replays idempotentes), medindo throughput escalável sem lock compartilhado.
+3. **Fase 2 (`single-hot-wallet-contention`):** `16` workers durante `5s` na mesma wallet (`wallets[0]`), medindo contenção `SELECT ... FOR UPDATE`, percentis `p50/p95/p99/max` e conflitos `55P03`.
+4. **Pós-carga & Invariante:** calcula deltas de `wagering_lock_conflicts_total`, `wagering_duplicates_detected_total`, `wagering_outbox_pending_messages`, `wagering_outbox_lag_seconds`, taxa de erro e reconcilia **100%** das wallets exigindo `divergences === 0`.
+
+> **Nota de transparência sobre ambiente:** no ambiente de geração (sandbox sem daemon Docker, PostgreSQL ou LocalStack em execução), foram validados `tsc --noEmit` (`build` e `lint`) e os **45 testes unitários** (`bun test test/unit`). Os testes contra containers reais (`test/integration/*`, `test/e2e/*`, `bun run test:concurrency`, `bun run db:verify-constraints` e `bun run test:load`) devem ser executados em ambiente com Docker ativo após `docker compose up -d --build`, evitando qualquer relatório de números sintéticos ou fabricados.
 
 ---
 
-## 11. Limitações Conhecidas e Evolução em Produção
+## 11. Riscos e Dívidas Técnicas
 
-1. **Hot wallets extremas:** com `SELECT ... FOR UPDATE` sobre uma única linha, o throughput máximo por *single wallet* é limitado pela latência de round-trip da transação SQL (~100–500 TPS dependendo do disco/rede). Para carteiras de altíssima frequência (ex.: *house wallet* ou *jackpot pool*), seria necessário particionamento por sub-contas/buckets ou *batching* serializado por shard.
-2. **Polling vs CDC na Outbox:** o `OutboxPublisherWorker` usa polling com `SKIP LOCKED` (latência média ~250ms em idle, 0ms sob backlog). Em volumes muito altos (>5k eventos/s), migrar para CDC via *logical replication* (Debezium / pgoutput) reduziria carga de `SELECT` no banco primário.
-3. **Crescimento de tabelas append-only:** `wallet_ledger_entries`, `wager_transactions` e `outbox_messages` crescem continuamente; em produção, recomenda-se particionamento mensal por `created_at`/`occurred_at` e arquivamento de `outbox_messages` já publicadas após janela de retenção.
-4. **Idempotência de `Idempotency-Key` sem expiração:** chaves são retidas indefinidamente para auditoria financeira e replay determinístico; caso seja necessário TTL operacional, deve ser feito apenas sobre tabela de chaves após janela regulatória, preservando `wager_transactions`.
-5. **Reconciliação sob demanda:** atualmente exposta via endpoint `POST /wallets/:walletId/reconciliation`; em produção, deve ser complementada por um *cron/batch* incremental verificando janelas recentes ou wallets movimentadas nas últimas 24h.
+| ID | Risco / Limitação | Impacto | Mitigação / Evolução Planejada |
+| --- | --- | --- | --- |
+| **TD-01** | **Hot wallets extremas** | `SELECT ... FOR UPDATE` em uma única linha limita throughput por wallet à latência da tx SQL (~100–500 TPS) e pode gerar `55P03` acima de `3000ms`. | Particionamento por sub-contas/buckets ou *batching* serializado por shard para carteiras de altíssima frequência (ex.: *house wallet*). |
+| **TD-02** | **Polling vs CDC na Outbox** | Polling de `500ms` adiciona latência média de ~250ms em idle e gera consultas periódicas no primário sob alto volume. | Migrar para CDC via *logical replication* (Debezium / `pgoutput`) acima de ~5k eventos/s mantendo o contrato de `outbox_messages`. |
+| **TD-03** | **Crescimento contínuo de tabelas append-only** | `wallet_ledger_entries`, `wager_transactions` e `outbox_messages` crescem indefinidamente, degradando índices ao longo de meses. | Particionamento mensal por `created_at`/`occurred_at` e política de arquivamento/expurgo de `outbox_messages` já publicadas após janela de retenção. |
+| **TD-04** | **Retenção indefinida de `Idempotency-Key`** | Armazenamento ilimitado de chaves de idempotência na tabela principal de transações. | Se exigido por capacidade em produção, mover índice/tabela de chaves expiradas após janela regulatória preservando a auditoria financeira. |
+| **TD-05** | **Reconciliação apenas sob demanda** | Divergências só são detectadas quando `POST /wallets/:id/reconciliation` é chamado explicitamente. | Adicionar job agendado incremental para reconciliar wallets movimentadas nas últimas 24h. |
+| **TD-06** | **Validação com containers pendente neste sandbox** | Ambiente de autoria não possui daemon Docker/PostgreSQL/LocalStack instalado. | Executar `docker compose up -d --build`, `db:verify-constraints`, suítes `integration`/`e2e`/`concurrency` e `test:load` no ambiente Docker alvo. |
+
+---
+
+## 12. Glossário
+
+| Termo | Definição no Contexto do Sistema |
+| --- | --- |
+| **Wallet (Carteira)** | Aggregate Root que mantém o saldo materializado de um jogador para uma moeda ISO-4217 única (`UNIQUE(player_id, currency)`). |
+| **Ledger (`wallet_ledger_entries`)** | Registro contábil estritamente imutável (*append-only*) de todo débito e crédito efetivo aplicado a uma wallet. |
+| **`OPENING`** | Tipo de transação interno criado exclusivamente na abertura de wallet com saldo inicial maior que zero; proibido em endpoints/filas públicas. |
+| **`PENDING_REFERENCE`** | Estado não-terminal atribuído quando `REFUND`/`ROLLBACK` (ou `WIN` referenciado) chega antes da transação pai; reprocessado assincronamente. |
+| **`FailureCode`** | Enum estável retornado em rejeições de negócio (`422` / `WagerTransactionRejected`) orientando retry ou correção pelo provedor. |
+| **Canonical Payload Hash** | Digest SHA-256 hex (64 chars) calculado sobre o subconjunto de campos de negócio recursivamente ordenado, desacoplando transporte de idempotência. |
+| **Transactional Outbox** | Padrão que persiste eventos de domínio na mesma transação SQL da mutação financeira para publicação assíncrona garantida. |
+| **`SKIP LOCKED`** | Cláusula PostgreSQL (`FOR UPDATE SKIP LOCKED`) usada por múltiplos publishers paralelos para reivindicar lotes disjuntos sem contenção. |
+| **Reconciliação** | Comparação sob lock entre `wallet.balance` e `sum(CREDIT) - sum(DEBIT)` do ledger, sem correção automática silenciosa. |
+| **`ProviderIdentityPort`** | Porta de aplicação que isola autenticação de provedores HTTP, permitindo alternar `NoopProviderIdentityAdapter` e OIDC/Keycloak sem alterar regras de negócio. |

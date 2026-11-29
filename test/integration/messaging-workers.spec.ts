@@ -133,8 +133,8 @@ describe('Messaging Integration (PostgreSQL + LocalStack SQS)', () => {
   });
 
   afterAll(async () => {
-    sqsClient.destroy();
-    await orm.close(true);
+    (sqsClient as SQSClient | undefined)?.destroy();
+    await (orm as MikroORM | undefined)?.close(true);
   });
 
   it('consumes SQS FIFO message atomically (wallet + ledger + inbox + outbox), deduplicates redelivery, and routes invalid message to DLQ', async () => {

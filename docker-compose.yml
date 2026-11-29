@@ -20,7 +20,7 @@ services:
       POSTGRES_USER: ${DB_USER:-wagering}
       POSTGRES_PASSWORD: ${DB_PASSWORD:-wagering_secret}
     ports:
-      - "5432:5432"
+      - "${DB_HOST_PORT:-5432}:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -38,7 +38,7 @@ services:
       DEFAULT_REGION: us-east-1
       AWS_DEFAULT_REGION: us-east-1
     ports:
-      - "4566:4566"
+      - "${LOCALSTACK_HOST_PORT:-4566}:4566"
     volumes:
       - ./localstack/init-sqs.sh:/etc/localstack/init/ready.d/init-sqs.sh:ro
     healthcheck:

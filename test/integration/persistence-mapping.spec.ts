@@ -29,7 +29,7 @@ describe('PostgreSQL Persistence & MikroORM Mapping Integration', () => {
   });
 
   afterAll(async () => {
-    await orm.close(true);
+    await (orm as MikroORM | undefined)?.close(true);
   });
 
   it('persists and rehydrates Wallet with numeric(19,2) Money precision and enforces unique (player_id, currency)', async () => {

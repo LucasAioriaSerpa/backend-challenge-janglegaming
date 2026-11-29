@@ -17,7 +17,7 @@ describe('Distributed Wagering Processor HTTP API E2E (PostgreSQL + LocalStack)'
   });
 
   afterAll(async () => {
-    await app.close();
+    await (app as INestApplication | undefined)?.close();
   });
 
   it('GET /health/live and /health/ready confirm Postgres and SQS reachability', async () => {

@@ -45,7 +45,7 @@ describe('Etapa 4 Use Cases PostgreSQL Integration', () => {
   });
 
   afterAll(async () => {
-    await orm.close(true);
+    await (orm as MikroORM | undefined)?.close(true);
   });
 
   it('CreateWallet persists OPENING transaction, CREDIT ledger entry, outbox events, and enforces uniqueness', async () => {

@@ -257,8 +257,8 @@ describe('Concurrency & Failure Mandatory Scenarios (Etapa 7)', () => {
 
   afterAll(async () => {
     await Promise.allSettled(spawnedCluster.map((instance) => stopAppInstance(instance)));
-    sqsClient.destroy();
-    await orm.close(true);
+    (sqsClient as SQSClient | undefined)?.destroy();
+    await (orm as MikroORM | undefined)?.close(true);
   });
 
   it('Scenario 1: sends the same BET 50 times in parallel across 3 instances and produces exactly one debit', async () => {

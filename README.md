@@ -225,4 +225,5 @@ Consulte `.env.example` para a lista completa de variáveis de banco (`DATABASE_
 
 ## Documentação Complementar
 
-- [`ARCHITECTURE.md`](./ARCHITECTURE.md): decisões arquiteturais, justificativas de ORM/locking, máquina de estados, taxonomia de falhas, desenho de autenticação OIDC, trade-offs, limitações e metodologia de benchmark.
+- [`ARCHITECTURE.md`](./ARCHITECTURE.md): documentação arquitetural completa no template **arc42** (objetivos, restrições, contexto, blocos, fluxos em execução, decisões/ADRs, qualidade, riscos e metodologia de benchmark).
+- [`doc/INFRASTRUCTURE.md`](./doc/INFRASTRUCTURE.md): topologia Docker Compose (`app1..app3`), imagem Bun, configuração PostgreSQL/migrations/constraints, filas SQS FIFO (LocalStack), variáveis de ambiente e runbooks operacionais.
