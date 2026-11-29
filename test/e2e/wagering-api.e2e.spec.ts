@@ -14,11 +14,11 @@ describe('Distributed Wagering Processor HTTP API E2E (PostgreSQL + LocalStack)'
     app.enableShutdownHooks();
     await app.listen(0, '127.0.0.1');
     baseUrl = await app.getUrl();
-  });
+  }, 30_000);
 
   afterAll(async () => {
     await (app as INestApplication | undefined)?.close();
-  });
+  }, 30_000);
 
   it('GET /health/live and /health/ready confirm Postgres and SQS reachability', async () => {
     const liveRes = await fetch(`${baseUrl}/health/live`);
@@ -248,5 +248,5 @@ describe('Distributed Wagering Processor HTTP API E2E (PostgreSQL + LocalStack)'
     expect(reconcileBody.calculatedBalance).toEqual({ amount: '45.00', currency: 'BRL' });
     expect(reconcileBody.difference).toEqual({ amount: '0.00', currency: 'BRL' });
     expect(reconcileBody.checkedEntries).toBe(3);
-  });
+  }, 30_000);
 });

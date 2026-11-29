@@ -253,13 +253,13 @@ describe('Concurrency & Failure Mandatory Scenarios (Etapa 7)', () => {
       }
       return instance.baseUrl;
     });
-  });
+  }, 30_000);
 
   afterAll(async () => {
     await Promise.allSettled(spawnedCluster.map((instance) => stopAppInstance(instance)));
     (sqsClient as SQSClient | undefined)?.destroy();
     await (orm as MikroORM | undefined)?.close(true);
-  });
+  }, 30_000);
 
   it('Scenario 1: sends the same BET 50 times in parallel across 3 instances and produces exactly one debit', async () => {
     const playerId = `player-s1-${randomUUID()}`;
@@ -300,7 +300,7 @@ describe('Concurrency & Failure Mandatory Scenarios (Etapa 7)', () => {
     const recon = await assertWalletMatchesLedger(orm, wallet.id, '475.00');
     expect(recon.entryCount).toBe(2); // OPENING + 1 BET
     expect(recon.version).toBe(2);
-  });
+  }, 30_000);
 
   it('Scenario 2: handles 2x80.00 BRL BET race on 100.00 BRL balance across separate instances', async () => {
     const playerId = `player-s2-${randomUUID()}`;
@@ -359,7 +359,7 @@ describe('Concurrency & Failure Mandatory Scenarios (Etapa 7)', () => {
 
     const recon = await assertWalletMatchesLedger(orm, wallet.id, '20.00');
     expect(recon.entryCount).toBe(2); // OPENING + 1 BET
-  });
+  }, 30_000);
 
   it('Scenario 3: processes distinct wallets in parallel without global lock contention', async () => {
     const wallets = await Promise.all(
@@ -412,7 +412,7 @@ describe('Concurrency & Failure Mandatory Scenarios (Etapa 7)', () => {
       const recon = await assertWalletMatchesLedger(orm, wallet.id, '170.00');
       expect(recon.entryCount).toBe(3); // OPENING + BET + WIN
     }
-  });
+  }, 30_000);
 
   it('Scenario 4: executes mixed concurrent operations across >= 3 distinct instances and preserves ledger consistency', async () => {
     expect(clusterUrls.length).toBeGreaterThanOrEqual(3);
@@ -515,7 +515,7 @@ describe('Concurrency & Failure Mandatory Scenarios (Etapa 7)', () => {
     await assertWalletMatchesLedger(orm, walletA.id);
     const reconB = await assertWalletMatchesLedger(orm, walletB.id, '350.00');
     expect(reconB.entryCount).toBe(8); // OPENING + seedBetB + 6 WINs (LOSS sem ledger)
-  });
+  }, 30_000);
 
   it('Scenario 5: recovers from worker crash after DB commit and before SQS ack via Inbox deduplication', async () => {
     await sqsClient.send(new PurgeQueueCommand({ QueueUrl: wagerQueueUrl })).catch(() => undefined);
@@ -642,7 +642,7 @@ describe('Concurrency & Failure Mandatory Scenarios (Etapa 7)', () => {
 
     const finalRecon = await assertWalletMatchesLedger(orm, wallet.id, '70.00');
     expect(finalRecon.entryCount).toBe(2); // Sem débito duplicado após redelivery
-  });
+  }, 30_000);
 
   it('Scenario 6: runs two concurrent outbox publisher processes over the same outbox (SKIP LOCKED)', async () => {
     await sqsClient.send(new PurgeQueueCommand({ QueueUrl: eventsQueueUrl })).catch(() => undefined);
@@ -735,7 +735,7 @@ describe('Concurrency & Failure Mandatory Scenarios (Etapa 7)', () => {
     for (const w of wallets) {
       await assertWalletMatchesLedger(orm, w.id, '85.00');
     }
-  });
+  }, 45_000);
 
   it('Scenario 7: resolves out-of-order REFUND and ROLLBACK submitted via SQS before their references arrive', async () => {
     await sqsClient.send(new PurgeQueueCommand({ QueueUrl: wagerQueueUrl })).catch(() => undefined);
@@ -903,7 +903,7 @@ describe('Concurrency & Failure Mandatory Scenarios (Etapa 7)', () => {
     // 200.00 - 40.00 (BET) + 40.00 (REFUND) + 60.00 (WIN) - 60.00 (ROLLBACK) = 200.00
     const recon = await assertWalletMatchesLedger(orm, wallet.id, '200.00');
     expect(recon.entryCount).toBe(5);
-  });
+  }, 45_000);
 
   it('Scenario 8: survives full service restart (SIGTERM + fresh process boot) with complete final consistency', async () => {
     await sqsClient.send(new PurgeQueueCommand({ QueueUrl: wagerQueueUrl })).catch(() => undefined);
@@ -1038,5 +1038,5 @@ describe('Concurrency & Failure Mandatory Scenarios (Etapa 7)', () => {
     // 150.00 - 50.00 (initialBet) - 40.00 (lateBet) + 40.00 (pendingRefund) = 100.00
     const recon = await assertWalletMatchesLedger(orm, wallet.id, '100.00');
     expect(recon.entryCount).toBe(4);
-  });
+  }, 45_000);
 });

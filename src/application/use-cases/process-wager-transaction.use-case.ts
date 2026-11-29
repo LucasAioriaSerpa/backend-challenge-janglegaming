@@ -121,6 +121,55 @@ export class ProcessWagerTransactionUseCase {
             }
           }
 
+          // Pre-check sem lock evita contenção na wallet em replays já commitados e detecta conflitos antes do lock.
+          const existingByKey = await repos.wagerTransactions.findByIdempotencyKey(
+            command.idempotencyKey,
+          );
+          const existingByExt = await repos.wagerTransactions.findByProviderExternalId(
+            command.providerId,
+            command.externalTransactionId,
+          );
+
+          if (existingByKey !== null && existingByExt !== null && existingByKey.id !== existingByExt.id) {
+            return {
+              outcome: 'conflict',
+              existingTransactionId: existingByKey.id,
+              idempotencyKey: existingByKey.idempotencyKey,
+              message: `Idempotency key ${existingByKey.idempotencyKey} collides across multiple existing transactions`,
+            };
+          }
+
+          const existingPrecheck = existingByKey ?? existingByExt;
+          if (existingPrecheck !== null) {
+            const identityMatches =
+              existingPrecheck.idempotencyKey === candidateTx.idempotencyKey &&
+              existingPrecheck.providerId === candidateTx.providerId &&
+              existingPrecheck.externalTransactionId === candidateTx.externalTransactionId;
+
+            if (!identityMatches || !existingPrecheck.matchesPayload(payloadHash)) {
+              return {
+                outcome: 'conflict',
+                existingTransactionId: existingPrecheck.id,
+                idempotencyKey: existingPrecheck.idempotencyKey,
+                message: `Transaction ${existingPrecheck.idempotencyKey} already exists with divergent payload`,
+              };
+            }
+
+            if (inboxMessage !== null && !inboxMessage.isProcessed()) {
+              inboxMessage.markProcessed(now);
+              await repos.inbox.markProcessed(inboxMessage);
+            }
+
+            return toReplayResult(existingPrecheck);
+          }
+
+          // Ordem canônica global de lock: wallets (FOR UPDATE) ANTES de INSERT em wager_transactions.
+          // Evita deadlock no PostgreSQL entre FOR KEY SHARE (FK de wager_transactions.wallet_id) e FOR UPDATE em wallets.
+          const wallet = await repos.wallets.findByIdForUpdate(candidateTx.walletId);
+          if (!wallet) {
+            throw new ResourceNotFoundError('Wallet', candidateTx.walletId);
+          }
+
           const insertResult = await repos.wagerTransactions.insertIfAbsent(candidateTx);
 
           if (!insertResult.inserted) {
@@ -140,11 +189,6 @@ export class ProcessWagerTransactionUseCase {
             }
 
             return toReplayResult(existing);
-          }
-
-          const wallet = await repos.wallets.findByIdForUpdate(candidateTx.walletId);
-          if (!wallet) {
-            throw new ResourceNotFoundError('Wallet', candidateTx.walletId);
           }
 
           const settlementResult = await settleTransactionAgainstWallet({

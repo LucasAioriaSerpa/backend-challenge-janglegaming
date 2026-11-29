@@ -221,12 +221,13 @@ Provedor            HTTP Controller      ProcessWagerTxUseCase     PostgreSQL (t
    |   (CorrelationId +    |-- valida DTO/Money    |                       |
    |    AuthGuard)         |-- execute() --------->|                       |
    |                       |                       |-- BEGIN ------------->|
-   |                       |                       |-- INSERT ON CONFLICT->| (uq_idempotency_key / uq_provider_ext)
+   |                       |                       |-- pre-check sem lock ->| (idempotency_key / provider_ext)
    |                       |                       |   [se ja existe:      |
    |                       |                       |    hash!= -> conflict |
    |                       |                       |    hash== -> replay]  |
    |                       |                       |-- SELECT wallets      |
-   |                       |                       |   WHERE id=? FOR UPD->| (row lock exclusivo na wallet)
+   |                       |                       |   WHERE id=? FOR UPD->| (row lock exclusivo na wallet primeiro!)
+   |                       |                       |-- INSERT ON CONFLICT->| (uq_idempotency_key / uq_provider_ext)
    |                       |                       |-- settle rules/ref -->| (Wallet + Ledger + Outbox)
    |                       |                       |-- COMMIT ------------>|
    |<-- 200/202/409/422 ---|<-- resultado tipado --|                       |
@@ -413,10 +414,10 @@ Classe abstrata `IntegrationEvent<T>` com 4 subclasses versionadas (`version = 1
 - **Decisão:** usar pessimistic row locking (`LockMode.PESSIMISTIC_WRITE`) por `walletId` dentro de `EntityManager.transactional()` com `lock_timeout = 3000ms` e `statement_timeout = 10000ms`, mantendo `wallets.version` como trilha de invariante (incrementada apenas quando o saldo muda).
 - **Consequências:** (+) Serializa exatamente a mesma wallet no PostgreSQL sem desperdiçar validação/cálculo de ledger e outbox antes de abortar no `COMMIT`, permitindo paralelismo total entre wallets distintas; (-) Sob contenção extrema em uma única wallet, transações aguardam fila de lock até `3000ms` antes de falhar como `55P03` (`503 Service Unavailable`).
 
-### ADR-03: Ordem Canônica de Locks no `ReprocessPendingReferenceUseCase`
-- **Contexto:** `ProcessWagerTransactionUseCase` trava `wallets` primeiro e insere/atualiza `wager_transactions` depois. Se o worker de `PENDING_REFERENCE` travasse `wager_transactions` antes de `wallets`, haveria risco de deadlock (`40P01`).
-- **Decisão:** fazer uma leitura leve inicial sem lock para obter `walletId`, adquirir `wallets.findByIdForUpdate(walletId)` primeiro e só então `wagerTransactions.findByIdForUpdate(txId)` revalidando o status.
-- **Consequências:** (+) Elimina ciclos no grafo de espera entre HTTP/SQS e worker; (-) Requer uma leitura adicional sem lock antes da transação de reprocessamento.
+### ADR-03: Ordem Canônica Global de Locks (`wallets` → `wager_transactions`)
+- **Contexto:** `wager_transactions.wallet_id` referencia `wallets(id)` via Foreign Key, fazendo o PostgreSQL adquirir `FOR KEY SHARE` na linha pai da wallet durante um `INSERT`. Se `ProcessWagerTransactionUseCase` inserisse em `wager_transactions` antes de chamar `wallets.findByIdForUpdate`, duas requisições concorrentes na mesma wallet adquiriam `FOR KEY SHARE` e sofreriam **deadlock (`40P01`)** ao tentar elevar para `FOR UPDATE`. Além disso, `ReprocessPendingReferenceUseCase` também precisa travar as mesmas duas tabelas.
+- **Decisão:** impor uma **ordem canônica global única** em todo o sistema: `inbox_messages` (se SQS) → pré-checagem de idempotência sem lock → `wallets.findByIdForUpdate(walletId)` (`FOR UPDATE`) **primeiro** → `wagerTransactions.insertIfAbsent` / `findByIdForUpdate` **segundo**.
+- **Consequências:** (+) Elimina completamente ciclos `FOR KEY SHARE → FOR UPDATE` e deadlocks entre requisições HTTP/SQS e workers sobre a mesma wallet, além de evitar contenção de lock em replays já commitados; (-) Requer uma consulta `SELECT` leve adicional antes do lock na linha da wallet.
 
 ### ADR-04: Polling com `FOR UPDATE SKIP LOCKED` na Outbox vs Change Data Capture (CDC)
 - **Contexto:** eventos confirmados precisam ser publicados de forma confiável por múltiplas instâncias concorrentes sem duplicação excessiva nem perda.

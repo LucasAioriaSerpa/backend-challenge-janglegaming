@@ -12,7 +12,7 @@ async function bootstrap(): Promise<void> {
     const app = await NestFactory.create(AppModule, {
       logger: ['error', 'warn'],
     });
-    app.enableShutdownHooks();
+    app.enableShutdownHooks([], { useProcessExit: true });
 
     const port = Number(process.env.PORT ?? 3000);
     await app.listen(port, '0.0.0.0');
@@ -32,7 +32,7 @@ async function bootstrap(): Promise<void> {
   const appContext = await NestFactory.createApplicationContext(AppModule, {
     logger: ['error', 'warn'],
   });
-  appContext.enableShutdownHooks();
+  appContext.enableShutdownHooks([], { useProcessExit: true });
   await appContext.init();
 
   const logger = appContext.get<StructuredLoggerService>(DI_TOKENS.LOGGER);

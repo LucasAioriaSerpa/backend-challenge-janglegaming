@@ -130,12 +130,12 @@ describe('Messaging Integration (PostgreSQL + LocalStack SQS)', () => {
       sqsClient.send(new PurgeQueueCommand({ QueueUrl: dlqQueueUrl })),
       sqsClient.send(new PurgeQueueCommand({ QueueUrl: eventsQueueUrl })),
     ]);
-  });
+  }, 30_000);
 
   afterAll(async () => {
     (sqsClient as SQSClient | undefined)?.destroy();
     await (orm as MikroORM | undefined)?.close(true);
-  });
+  }, 30_000);
 
   it('consumes SQS FIFO message atomically (wallet + ledger + inbox + outbox), deduplicates redelivery, and routes invalid message to DLQ', async () => {
     const createWallet = new CreateWalletUseCase(txRunner, clock, idGenerator);
@@ -254,7 +254,7 @@ describe('Messaging Integration (PostgreSQL + LocalStack SQS)', () => {
       m.Body?.includes(badDedup),
     );
     expect(dlqMatch).toBeDefined();
-  });
+  }, 30_000);
 
   it('publishes outbox events concurrently across two SKIP LOCKED workers without duplication or loss', async () => {
     const now = new Date();
@@ -334,7 +334,7 @@ describe('Messaging Integration (PostgreSQL + LocalStack SQS)', () => {
     );
     expect(rows.length).toBe(6);
     expect(rows.every((r) => r.published_at !== null)).toBe(true);
-  });
+  }, 30_000);
 
   it('resolves out-of-order REFUND via PendingReferenceWorker after referenced BET arrives', async () => {
     const adjustableClock = new AdjustableClock();
@@ -415,5 +415,5 @@ describe('Messaging Integration (PostgreSQL + LocalStack SQS)', () => {
     const recon = await new ReconcileWalletUseCase(txRunner).execute({ walletId });
     expect(recon.consistent).toBe(true);
     expect(recon.storedBalance.amount).toBe('100.00');
-  });
+  }, 30_000);
 });
